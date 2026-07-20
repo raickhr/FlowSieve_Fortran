@@ -1,0 +1,17 @@
+mpiifx  -c -cpp `nf-config --fflags`  kinds.F90 
+mpiifx  -c -cpp `nf-config --fflags`  mpiwrapper.F90	
+mpiifx  -c -cpp `nf-config --fflags`  coarsening.F90
+mpiifx  -c -cpp `nf-config --fflags`  configurationMod.F90
+mpiifx  -c -cpp `nf-config --fflags`  constants.F90
+mpiifx  -c -cpp `nf-config --fflags`  gridModule.F90
+mpiifx  -c -cpp `nf-config --fflags`  fields.F90	
+mpiifx  -c -cpp `nf-config --fflags`  ncdf_wrapper.F90 
+mpiifx  -c -cpp `nf-config --fflags`  netcdf_io.F90
+mpiifx  -c -cpp `nf-config --fflags`  filterparallel.F90	
+mpiifx  -c -cpp `nf-config --fflags`  operators.F90
+mpiifx  -c -cpp `nf-config --fflags` -I/home/sr9453/software/petsc_intel_oneapi/include  helmHoltzDecomp.F90 
+helmHoltzDecomp.F90(463): error #6633: The type of the actual argument differs from the type of the dummy argument.   [COLLECTED_XPOINTER]
+            call VecGetArrayRead(sol_globalOnZero, collected_xPointer, ierr)
+---------------------------------------------------^
+compilation aborted for helmHoltzDecomp.F90 (code 1)
+make: *** [Makefile:56: helmHoltzDecomp.o] Error 1

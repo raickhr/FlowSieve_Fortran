@@ -1,5 +1,5 @@
-CC=mpiicc
-FC=mpiifort 
+CC=mpiicx
+FC=mpiifx 
 CFLAGS=`nc-config --cflags`
 FFLAGS=-cpp `nf-config --fflags`
 CLIBS=`nc-config --libs`
@@ -7,9 +7,9 @@ FLIBS=`nf-config --flibs`
 DEBUG=
 #-stand f08 -warn all -g -O0 -traceback -check all -check bounds -check uninit 
 
-PETSC_DIR=/home/shikhar.rai/myLibraries/petsc
+PETSC_DIR=/home/sr9453/software/petsc_intel_oneapi
 # PETSC_DIR=/opt/anaconda3/envs/fortran/
-PETSC_ARCH=
+PETSC_ARCH=intel-mkl-complex
 
 PETSC_INCLUDE=-I${PETSC_DIR}/include
 PETSC_LIBS=-L${PETSC_DIR}/lib -lpetsc
