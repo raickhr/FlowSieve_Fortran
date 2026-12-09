@@ -3,7 +3,7 @@ set -eu
 
 ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 BUILD_DIR=${BUILD_DIR:-$ROOT_DIR/build/mkmf}
-MKMF=${MKMF:-mkmf}
+MKMF=${MKMF:-$ROOT_DIR/tools/mkmf/bin/mkmf}
 LIST_PATHS=${LIST_PATHS:-}
 CPPDEFS=${CPPDEFS:--DGAUSSLANDSMOOTH}
 
@@ -25,7 +25,7 @@ fi
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
 
-"$LIST_PATHS" "$ROOT_DIR/src" > path_names
+"$LIST_PATHS" -o path_names "$ROOT_DIR/src"
 "$MKMF_BIN" \
     -t "$ROOT_DIR/config/mkmf/flowsieve-intel.mk" \
     -p FlowSieve_Fortran \

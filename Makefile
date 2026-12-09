@@ -1,5 +1,8 @@
 MKMF_BUILD_DIR ?= build/mkmf
 TARGET ?= FlowSieve_Fortran
+CPPDEFS ?= -DGAUSSLANDSMOOTH
+
+export MKMF LIST_PATHS CPPDEFS
 
 .PHONY: all configure clean
 
@@ -13,6 +16,7 @@ clean:
 	rm -f $(MKMF_BUILD_DIR)/Makefile \
 	      $(MKMF_BUILD_DIR)/path_names \
 	      $(MKMF_BUILD_DIR)/.cppdefs \
+	      $(MKMF_BUILD_DIR)/.*.cppdefs \
 	      $(MKMF_BUILD_DIR)/*.o \
 	      $(MKMF_BUILD_DIR)/*.mod \
 	      $(MKMF_BUILD_DIR)/$(TARGET)

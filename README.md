@@ -20,11 +20,14 @@ The build instructions are also available directly at:
 
 ## Building locally
 
-This project follows the MOM6 build pattern and uses the external GFDL `mkmf`
-tool to generate the dependency-aware Makefile from `src/`.
+This project follows the MOM6 build pattern and includes GFDL `mkmf` as a
+pinned Git submodule. The submodule generates the dependency-aware Makefile
+from `src/`.
 
 ```bash
-make MKMF=/path/to/mkmf
+git clone --recurse-submodules https://github.com/raickhr/FlowSieve_Fortran.git
+cd FlowSieve_Fortran
+make
 ```
 
 The command creates `build/mkmf/path_names` and
