@@ -2,7 +2,7 @@
 
 # -- Project information -----------------------------------------------------
 
-project = 'coarseGraining'
+project = 'FlowSieve Fortran'
 copyright = '2025, Shikhar Rai'
 author = 'Shikhar Rai'
 release = '0.0.0'

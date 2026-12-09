@@ -1,4 +1,4 @@
-# Coarse Graining on the Sphere
+# FlowSieve Fortran
 
 This repository contains Fortran code for performing coarse-graining operations on a spherical surface. The approach is based on the methodology presented in the following paper:
 
@@ -13,3 +13,26 @@ Related software and implementation details can also be found in:
 For instructions on how to install, configure, and run the code, please refer to the full documentation:
 
 📘 [https://newcoarsegraining.readthedocs.io/en/latest](https://newcoarsegraining.readthedocs.io/en/latest)
+
+## Building
+
+This project follows the MOM6 build pattern and uses the external GFDL `mkmf`
+tool to generate the dependency-aware Makefile from `src/`.
+
+```bash
+make MKMF=/path/to/mkmf
+```
+
+The command creates `build/mkmf/path_names` and
+`build/mkmf/Makefile`, then builds `build/mkmf/FlowSieve_Fortran`. Set `PETSC_DIR`
+and `NF_CONFIG` when they differ from the defaults in
+`config/mkmf/flowsieve-intel.mk`.
+
+## Repository layout
+
+- `src/` — Fortran sources and preprocessor configuration.
+- `tests/` — Runtime input files and test fixtures.
+- `scripts/` — Auxiliary build scripts.
+- `source/` — Sphinx documentation sources.
+- `build/` — Generated object files, modules, executable, and documentation output.
+- `logs/` — Existing build and runtime logs.

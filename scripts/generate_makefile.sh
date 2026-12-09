@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -eu
+
+ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
+BUILD_DIR=${BUILD_DIR:-$ROOT_DIR/build/mkmf}
+MKMF=${MKMF:-mkmf}
+LIST_PATHS=${LIST_PATHS:-}
+CPPDEFS=${CPPDEFS:--DGAUSSLANDSMOOTH}
+
+if ! command -v "$MKMF" >/dev/null 2>&1; then
+    echo "error: mkmf was not found; set MKMF=/path/to/mkmf" >&2
+    exit 1
+fi
+
+MKMF_BIN=$(command -v "$MKMF")
+if [ -z "$LIST_PATHS" ]; then
+    LIST_PATHS=$(dirname "$MKMF_BIN")/list_paths
+fi
+
+if [ ! -x "$LIST_PATHS" ]; then
+    echo "error: list_paths was not found next to mkmf; set LIST_PATHS=/path/to/list_paths" >&2
+    exit 1
+fi
+
+mkdir -p "$BUILD_DIR"
+cd "$BUILD_DIR"
+
+"$LIST_PATHS" "$ROOT_DIR/src" > path_names
+"$MKMF_BIN" \
+    -t "$ROOT_DIR/config/mkmf/flowsieve-intel.mk" \
+    -p FlowSieve_Fortran \
+    -c "$CPPDEFS" \
+    -I "$ROOT_DIR/src" \
+    path_names
+
+echo "Generated $BUILD_DIR/Makefile"
