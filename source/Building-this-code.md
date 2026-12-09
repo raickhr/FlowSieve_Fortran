@@ -55,16 +55,16 @@ make
 The top-level Makefile runs `scripts/generate_makefile.sh`, which:
 
 1. Uses `tools/mkmf/bin/list_paths` to scan `src/`.
-2. Writes `build/mkmf/path_names`.
+2. Writes `build/FlowSieve_Fortran/path_names`.
 3. Uses `tools/mkmf/bin/mkmf` and `config/mkmf/flowsieve-intel.mk`.
-4. Writes the generated Makefile to `build/mkmf/Makefile`.
-5. Compiles and links `build/mkmf/FlowSieve_Fortran`.
+4. Writes the generated Makefile to `build/FlowSieve_Fortran/Makefile`.
+5. Compiles and links `build/FlowSieve_Fortran/FlowSieve_Fortran`.
 
 To build in parallel after configuration:
 
 ```bash
 make configure
-make -C build/mkmf -j4 FlowSieve_Fortran
+make -C build/FlowSieve_Fortran -j4 FlowSieve_Fortran
 ```
 
 ## 4. Configure site-specific dependencies

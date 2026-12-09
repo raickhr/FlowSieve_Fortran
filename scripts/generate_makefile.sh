@@ -2,7 +2,7 @@
 set -eu
 
 ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
-BUILD_DIR=${BUILD_DIR:-$ROOT_DIR/build/mkmf}
+BUILD_DIR=${BUILD_DIR:-$ROOT_DIR/build/FlowSieve_Fortran}
 MKMF=${MKMF:-$ROOT_DIR/tools/mkmf/bin/mkmf}
 LIST_PATHS=${LIST_PATHS:-}
 CPPDEFS=${CPPDEFS:--DGAUSSLANDSMOOTH}

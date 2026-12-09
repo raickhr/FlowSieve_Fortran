@@ -30,8 +30,8 @@ cd FlowSieve_Fortran
 make
 ```
 
-The command creates `build/mkmf/path_names` and
-`build/mkmf/Makefile`, then builds `build/mkmf/FlowSieve_Fortran`. Set `PETSC_DIR`
+The command creates `build/FlowSieve_Fortran/path_names` and
+`build/FlowSieve_Fortran/Makefile`, then builds `build/FlowSieve_Fortran/FlowSieve_Fortran`. Set `PETSC_DIR`
 and `NF_CONFIG` when they differ from the defaults in
 `config/mkmf/flowsieve-intel.mk`.
 

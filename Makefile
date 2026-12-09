@@ -1,4 +1,4 @@
-MKMF_BUILD_DIR ?= build/mkmf
+MKMF_BUILD_DIR ?= build/FlowSieve_Fortran
 TARGET ?= FlowSieve_Fortran
 CPPDEFS ?= -DGAUSSLANDSMOOTH
 

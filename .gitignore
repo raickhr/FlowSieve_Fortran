@@ -5,10 +5,10 @@ tests/*.c
 
 **/*.o
 **/*.mod
-build/mkmf/Makefile
-build/mkmf/path_names
-build/mkmf/.cppdefs
-build/mkmf/.*.cppdefs
+build/FlowSieve_Fortran/Makefile
+build/FlowSieve_Fortran/path_names
+build/FlowSieve_Fortran/.cppdefs
+build/FlowSieve_Fortran/.*.cppdefs
 
 .vscode/
 **/*.nc
