@@ -17,6 +17,6 @@ documentation for details.
 
    About-Coarse-Graining
    About-this-code
-   Building-this-code
+   Build instructions <Building-this-code>
    Configuration
    Tutorials

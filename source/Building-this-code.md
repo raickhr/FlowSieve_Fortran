@@ -1,4 +1,4 @@
-# Building this code
+# Build instructions
 
 The build follows the MOM6/GFDL pattern: `list_paths` creates a `path_names`
 manifest, and `mkmf` uses that manifest plus a compiler template to generate a

@@ -10,11 +10,15 @@ Related software and implementation details can also be found in:
 
 ## Documentation
 
-For instructions on how to install, configure, and run the code, please refer to the full documentation:
+For instructions on how to install, configure, build, and run the code, please refer to the full documentation:
 
 📘 [https://newcoarsegraining.readthedocs.io/en/latest](https://newcoarsegraining.readthedocs.io/en/latest)
 
-## Building
+The build instructions are also available directly at:
+
+📘 [Build instructions](https://newcoarsegraining.readthedocs.io/en/latest/Building-this-code.html)
+
+## Building locally
 
 This project follows the MOM6 build pattern and uses the external GFDL `mkmf`
 tool to generate the dependency-aware Makefile from `src/`.
