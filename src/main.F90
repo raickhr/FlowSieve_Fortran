@@ -18,10 +18,13 @@ program main
 
     call startMPI()
 
+    ! Read namelists and distribute the runtime configuration.
     call init_config()
 
+    ! Prepare vertical indices and time metadata used by NetCDF I/O.
     call init_inputDataInfo()
 
+    ! Allocate and load the grid geometry, then broadcast it to all ranks.
     call allocate_gridVars()
 
     if (taskid == MASTER) call get_grid_nc(config%InputPath, config%gridFile)
@@ -30,6 +33,7 @@ program main
 
     if (taskid == 0) print *, 'GridVars bcasted'
 
+    ! Allocate storage for unfiltered fields and optional Helmholtz fields.
     call init_unfilt_fields()
 
     if (taskid == 0) print *, 'unfilt vars initialized'
@@ -39,6 +43,7 @@ program main
     if (taskid == 0) print *, 'helmholtz initialized'
 #endif
 
+    ! Set up filter lengths and MPI column ownership.
     call init_filtering()
 
     if (taskid == 0) print *, 'filtering vars initialized'
@@ -47,6 +52,7 @@ program main
 
     if (taskid == 0) print *, 'work division initialized'
 
+    ! Allocate output arrays for every configured filter length.
     call allocate_filtered_fields(nxu, nyu, nzu, num_filterlengths)
 
     if (taskid == 0) print *, 'filtered vars allocated'
@@ -58,6 +64,7 @@ program main
         endif
 
         do time_index = start_timeindex, end_timeindex
+            ! Read one time slice, preprocess it, filter it, and write output.
             if (taskid .EQ. MASTER) then
                 print *, "AT TIME INDEX ",time_index-start_timeindex+1,' OF ', end_timeindex - start_timeindex +1
                 

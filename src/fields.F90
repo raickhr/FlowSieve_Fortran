@@ -1,3 +1,4 @@
+! Storage and MPI movement for unfiltered, potential, and filtered fields.
 module fields
     use kinds
     use gridModule
@@ -105,6 +106,7 @@ module fields
     contains
 
         subroutine init_unfilt_fields()
+            ! Allocate input arrays and initialize field metadata.
             if (taskid == MASTER) then
                 call set_num_scalar2D_fields(config%num_of_scalar2D_fields_to_read)
                 call set_num_scalar3D_fields(config%num_of_scalar3D_fields_to_read)
@@ -140,26 +142,31 @@ module fields
         end subroutine
 
         subroutine set_num_scalar2D_fields(n)
+            ! Set the number of two-dimensional scalar fields.
             integer(kind=int_kind), intent(in) :: n
             num_scalar2D_fields = n
         end subroutine
 
         subroutine set_num_scalar3D_fields(n)
+            ! Set the number of three-dimensional scalar fields.
             integer(kind=int_kind), intent(in) :: n
             num_scalar3D_fields = n
         end subroutine
 
         subroutine set_num_vector2d_fields(n)
+            ! Set the number of two-dimensional vector fields.
             integer(kind=int_kind), intent(in) :: n
             num_vector2D_fields = n
         end subroutine
 
         subroutine set_num_vector3d_fields(n)
+            ! Set the number of three-dimensional vector fields.
             integer(kind=int_kind), intent(in) :: n
             num_vector3D_fields = n
         end subroutine
 
         subroutine allocate_scalar2D_fields(nx, ny)
+            ! Allocate two-dimensional scalar field storage.
             integer(kind=int_kind), intent(in) :: nx, ny
             if (.not. allocated(scalar2D_fields) .AND. num_scalar2D_fields > 0) then 
                 allocate(scalar2D_fields(nx, ny, num_scalar2D_fields))
@@ -168,6 +175,7 @@ module fields
         end subroutine
 
         subroutine allocate_scalar3D_fields(nx, ny, nz)
+            ! Allocate three-dimensional scalar field storage.
             integer(kind=int_kind), intent(in) :: nx, ny, nz
             if (.not. allocated(scalar3D_fields) .AND. num_scalar3D_fields > 0) then 
                 allocate(scalar3D_fields(nx, ny, nz, num_scalar3D_fields))
@@ -176,6 +184,7 @@ module fields
         end subroutine
 
         subroutine allocate_vector2D_fields(nx, ny)
+            ! Allocate two-dimensional vector component storage.
             integer(kind=int_kind), intent(in) :: nx, ny
             if (.not. allocated(vector2DX_fields) .AND. num_vector2D_fields > 0) then 
                 allocate(vector2DX_fields(nx, ny, num_vector2D_fields), &
@@ -185,6 +194,7 @@ module fields
         end subroutine
 
         subroutine allocate_vector3D_fields(nx, ny, nz)
+            ! Allocate three-dimensional vector component storage.
             integer(kind=int_kind), intent(in) :: nx, ny, nz
             if (.not. allocated(vector3DX_fields) .AND. num_vector3D_fields > 0) then 
                 allocate(vector3DX_fields(nx, ny, nz, num_vector3D_fields), &
@@ -195,6 +205,7 @@ module fields
         end subroutine
 
         subroutine allocate_phipsi2D_fields(nx, ny)
+            ! Allocate two-dimensional Helmholtz potential storage.
             integer(kind=int_kind), intent(in) :: nx, ny
             if (.not. allocated(phi2D_fields) .AND. num_vector2D_fields > 0) then 
                 allocate(phi2D_fields(nx, ny, num_vector2D_fields), &
@@ -219,6 +230,7 @@ module fields
 
 
         subroutine allocate_phipsi3D_fields(nx, ny, nz)
+            ! Allocate three-dimensional Helmholtz potential storage.
             integer(kind=int_kind), intent(in) :: nx, ny, nz
             if (.not. allocated(phi3D_fields) .AND. num_vector3D_fields > 0) then 
                 allocate(phi3D_fields(nx, ny, nz, num_vector3D_fields), &
@@ -243,6 +255,7 @@ module fields
 
 
         subroutine allocate_filtered_fields(nx, ny, nz, nell)
+            ! Allocate output arrays for all configured filter lengths.
             integer(kind=int_kind), intent(in) :: nx, ny, nz, nell
 
             if (.not. allocated(OL_scalar2D_fields) .AND. num_scalar2D_fields > 0) then 
@@ -286,6 +299,7 @@ module fields
 
         end subroutine
 
+        ! Copy configured field names into the field metadata structures.
         subroutine set_fieldnames(list_scalar2d_fieldnames, list_scalar3d_fieldnames, &
             &                     list_vector2dx_fieldnames,  list_vector2dy_fieldnames, &
             &                     list_vector3dx_fieldnames, list_vector3dy_fieldnames, list_vector3dzfieldnames)
@@ -359,6 +373,7 @@ module fields
         end subroutine 
 
         subroutine broadCastReadFields()
+            ! Broadcast fields read by the master rank to every MPI rank.
             integer :: counter
             do counter = 1, num_scalar2D_fields
                 call MPI_BCAST(scalar2D_fields(:,:, counter), nxu * nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
@@ -389,6 +404,7 @@ module fields
         end subroutine
 
         subroutine broadCastPsiPhiFields()
+            ! Broadcast Helmholtz potential fields to every MPI rank.
             integer :: counter
             do counter = 1, num_vector2D_fields
                 call MPI_BCAST(phi2D_fields(:,:, counter), nxu * nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
@@ -416,6 +432,7 @@ module fields
         end subroutine
 
         subroutine collectFilteredFields(arr_numcols_inallprocs, arr_startcolindex_inallprocs, num_filterlengths)
+            ! Gather directly filtered columns on the master rank.
             integer, intent(in) :: arr_numcols_inallprocs(numtasks), &
                                    arr_startcolindex_inallprocs(numtasks), &
                                    num_filterlengths
@@ -518,6 +535,7 @@ module fields
         end subroutine
 
         subroutine collectCoarseGrainedFields(arr_numcols_inallprocs, arr_startcolindex_inallprocs, num_filterlengths)
+            ! Gather coarse-grained columns on the master rank.
             integer, intent(in) :: arr_numcols_inallprocs(numtasks), &
                                    arr_startcolindex_inallprocs(numtasks), &
                                    num_filterlengths
@@ -615,6 +633,7 @@ module fields
         end subroutine
 
         subroutine delloacate_fields()
+            ! Deallocate all field arrays and metadata.
             !! SCALAR FIELDS !!
             if (allocated(scalar2D_fields)) deallocate(scalar2D_fields)
             if (allocated(scalar3D_fields)) deallocate(scalar3D_fields)
@@ -714,6 +733,7 @@ module fields
         end subroutine
 
         subroutine setAtributesOfHelmHoltzFields()
+            ! Copy input field metadata to Helmholtz potential output fields.
             integer :: field_count
             do field_count=1, num_vector2D_fields
                 if (taskid == MASTER) then

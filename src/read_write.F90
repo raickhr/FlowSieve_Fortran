@@ -1,3 +1,4 @@
+! Application-level NetCDF input, intermediate, and output operations.
 module read_write
     use kinds
     use ncdf_wrapper
@@ -12,6 +13,7 @@ module read_write
     contains
 
     subroutine get_grid_nc(path, grid_filename)
+        ! Read grid metrics and convert latitude/longitude to radians.
 
         character(len=*) :: path
         character(len=*) :: grid_filename
@@ -56,6 +58,7 @@ module read_write
 
     subroutine read_fields(filename, &
                            time_index)
+        ! Read the configured scalar and vector fields for one time step.
 
         character(len=*) , intent(in) :: filename
         integer(kind=int_kind) :: time_index
@@ -177,6 +180,7 @@ module read_write
     end subroutine
 
     subroutine writeDirectFilteredFields(fullfilename, x_dimname, y_dimname, z_dimname, filter_dimname, time_dimname)
+        ! Write fields produced by the direct filtering path.
         character(len=*) , intent(in) :: fullfilename, x_dimname, y_dimname, z_dimname, filter_dimname, time_dimname
         integer :: file_id, xdim_id, ydim_id, zdim_id, filterdim_id, timedim_id, coords_2d(4), coords_3d(5), ncerr , &
                    timevar_id, latvar_id, lonvar_id, zvar_id, filtervar_id, field_count, numvars, var_index, counter
@@ -428,6 +432,7 @@ module read_write
     end subroutine
 
     subroutine writeUnfiltHelmHoltzDeompFields(fullfilename, x_dimname, y_dimname, z_dimname, time_dimname)
+        ! Write unfiltered Helmholtz potentials and their metadata.
         character(len=*) , intent(in) :: fullfilename, x_dimname, y_dimname, z_dimname, time_dimname
         integer :: file_id, xdim_id, ydim_id, zdim_id, timedim_id, coords_2d(3), coords_3d(4), ncerr , &
                    timevar_id, latvar_id, lonvar_id, zvar_id, field_count, numvars, var_index, counter
@@ -723,6 +728,7 @@ module read_write
     end subroutine
 
     subroutine readHelmHoltzDeompFields(filename, time_index)
+        ! Read previously saved Helmholtz potentials for one time step.
 
         character(len=*) , intent(in) :: filename
         integer(kind=int_kind) :: time_index
@@ -870,6 +876,7 @@ module read_write
 
     end subroutine
 
+    ! Write gathered coarse-grained fields and coordinate metadata.
     subroutine writeCoarseGrainedFields(fullfilename, x_dimname, y_dimname, &
                                         z_dimname, wz_dimname, filter_dimname, time_dimname)
         character(len=*) , intent(in) :: fullfilename, x_dimname, y_dimname, z_dimname, &

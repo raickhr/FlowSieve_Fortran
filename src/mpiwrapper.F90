@@ -1,3 +1,4 @@
+! Small wrapper around MPI initialization, rank discovery, and finalization.
 module mpiwrapper
     use mpi
     implicit none
@@ -10,6 +11,7 @@ module mpiwrapper
     contains
 
     subroutine startMPI()
+        ! Initialize MPI and record the current rank and communicator size.
         call MPI_INIT( i_err )
         call MPI_COMM_RANK( MPI_COMM_WORLD, taskid, i_err )
         call MPI_COMM_SIZE( MPI_COMM_WORLD, numtasks, i_err )
@@ -23,6 +25,7 @@ module mpiwrapper
     end subroutine
 
     subroutine stopMPI()
+        ! Finalize the MPI runtime after all ranks finish processing.
         call MPI_FINALIZE(i_err)
     end subroutine
 

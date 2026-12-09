@@ -1,3 +1,4 @@
+! Shared NetCDF error handling used by all I/O routines.
 module ncdf_wrapper
 
     !include 'netcdf.inc'
@@ -5,6 +6,7 @@ module ncdf_wrapper
     contains
 
     subroutine handle_err (status, string)
+        ! Print a NetCDF error and stop when an operation fails.
 
         implicit none
 

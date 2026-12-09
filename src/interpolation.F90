@@ -1,9 +1,11 @@
+! Bilinear interpolation between coarse and fine spherical grid coordinates.
 module interpolation
     use kinds
     implicit none
     contains
 
     subroutine blinearInterpolation(coarse_LAT, coarse_LON, fine_LAT, fine_LON, coarse_field, fine_field)
+        ! Interpolate a two-dimensional field using curvilinear grid cells.
         real(kind = real_kind), intent(in) :: coarse_LAT(:,:), coarse_LON(:,:), &
                                             & fine_LAT(:,:), fine_LON(:,:), &
                                             & coarse_field(:,:)
@@ -170,6 +172,7 @@ module interpolation
     end subroutine
 
     subroutine blinearInterpolationLatLon(coarse_LAT1d, coarse_LON1d, fine_LAT1d, fine_LON1d, coarse_field, fine_field)
+        ! Interpolate a field on separable one-dimensional latitude/longitude axes.
         real(kind=real_kind), intent(in) :: coarse_LAT1d(:), coarse_LON1d(:), fine_LAT1d(:), fine_LON1d(:), coarse_field(:,:)
         real(kind=real_kind), intent(out) :: fine_field(:,:)
 
@@ -252,6 +255,7 @@ module interpolation
     end subroutine
 
     function enclosingTwoIndices(coordArray, coordVal)
+        ! Find the two neighboring coordinate indices enclosing a target value.
         real(kind=real_kind), intent(in) :: coordArray(:), coordVal
         ! coordinate should be in ascending order
         integer :: enclosingTwoIndices(2), nearestIndex
@@ -309,6 +313,7 @@ module interpolation
 
     end function
 
+    ! Interpolate each packed component of a Helmholtz residual vector.
     subroutine biliearInterpolationLatLonResidual(coarse_LAT1d, coarse_LON1d, &
                         fine_LAT1d, fine_LON1d, coarse_residual, fine_residual)
 
@@ -371,6 +376,7 @@ module interpolation
 
     end subroutine
 
+    ! Interpolate the packed left-hand-side fields between grid levels.
     subroutine biliearInterpolationLatLonLHS(coarse_LAT1d, coarse_LON1d, &
         fine_LAT1d, fine_LON1d, coarse_LHS, fine_LHS)
 

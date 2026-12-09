@@ -1,3 +1,4 @@
+! Multilevel coarsening, Helmholtz solves, and filtered vector reconstruction.
 module multiGridHelmHoltz
     use kinds   
     use configurationMod
@@ -35,6 +36,7 @@ module multiGridHelmHoltz
     contains
 
         subroutine init_helmholtz()
+            ! Allocate and initialize the configured multigrid hierarchy.
             call initPETSC()
 
             if (taskid == MASTER) then
@@ -95,6 +97,7 @@ module multiGridHelmHoltz
         end subroutine
 
         subroutine set_grid(self, coarseLevel, org_lat, org_lon, org_centerDx, org_centerDy, org_cellArea)
+            ! Build one coarse grid level from the original grid metrics.
             class(grid), intent(inout) :: self
             integer, intent(in) :: coarseLevel
             real, intent(in) :: org_lat(:,:), org_lon(:,:), org_centerDx(:,:), org_centerDy(:,:), org_cellArea(:,:)
@@ -206,6 +209,7 @@ module multiGridHelmHoltz
         end subroutine
 
         subroutine setMultiGrid()
+            ! Construct all configured multigrid levels and their solvers.
             integer :: i
             real(kind=real_kind), allocatable, dimension(:,:) :: dummy
             
@@ -230,10 +234,12 @@ module multiGridHelmHoltz
         end subroutine
 
         subroutine delMultiGrid()
+            ! Destroy all multigrid levels and PETSc solver objects.
             deallocate(multiGrid, factorList)
             call finalizePETSC()
         end subroutine
 
+        ! Solve the Helmholtz problem across the configured coarse levels.
         subroutine solveByMultiGrid(nx, ny, uvel, vvel, cellarea, phi, psi, &
                                     max_Iter, rel_Tol, abs_Tol, div_Tol)
             integer , intent(in) :: nx, ny
@@ -375,6 +381,7 @@ module multiGridHelmHoltz
 
 
         subroutine helmholtzDecompAllVecFields()
+            ! Decompose every configured vector field into potentials.
             integer :: counter, z_counter, nx, ny, nz
             integer :: max_Iter
             real :: rel_Tol, abs_Tol, div_Tol
@@ -438,6 +445,7 @@ module multiGridHelmHoltz
         end subroutine
 
         subroutine getVectorsFromFilteredHelmHoltzPotentials(n_filterlengths)
+            ! Reconstruct filtered vector components from filtered potentials.
             integer, intent(in) :: n_filterlengths
             integer :: ell_counter, counter, z_counter, nx, ny, nz
             integer :: max_Iter

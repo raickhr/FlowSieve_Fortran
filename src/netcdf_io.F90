@@ -1,3 +1,4 @@
+! Low-level NetCDF dimension, variable, coordinate, and metadata helpers.
 module netcdf_io
     use gridModule
     use ncdf_wrapper
@@ -7,6 +8,7 @@ module netcdf_io
     contains
 
     subroutine getTimeVar(fileid, varname_in_ncfile, units, calendar, time_index, value, error_string)
+        ! Read one time coordinate and its units/calendar metadata.
         integer, intent(in) :: fileid, time_index
         character(*), intent(in) :: varname_in_ncfile, error_string
         character(len=units_len), intent(out) :: units, calendar
@@ -31,6 +33,7 @@ module netcdf_io
     end subroutine
 
     subroutine getVertDimVals(fileid, nz, varname_in_ncfile, vertdim_indices, vertdim_vals, error_string)
+        ! Read selected cell-center vertical coordinate values.
         integer, intent(in) :: fileid, nz
         character(*), intent(in) :: varname_in_ncfile, error_string
         integer, intent(in) :: vertdim_indices(nz)
@@ -58,6 +61,7 @@ module netcdf_io
 
 
     subroutine getwVertDimVals(fileid, nz, varname_in_ncfile, vertdim_indices, wvertdim_vals, error_string)
+        ! Read selected face/edge vertical coordinate values.
         integer, intent(in) :: fileid, nz  ! nz is number of z indices in cell center
         character(*), intent(in) :: varname_in_ncfile, error_string
         integer, intent(in) :: vertdim_indices(nz+1)
@@ -84,6 +88,7 @@ module netcdf_io
     end subroutine
 
     subroutine getVar2D_real(fileid, varname_in_ncfile, varArr,  error_string )
+        ! Read a two-dimensional real variable from an open NetCDF file.
         integer, intent(in) :: fileid
         character (*), intent(in) :: varname_in_ncfile, error_string
         real (kind=real_kind), intent(out):: varArr(:,:)
@@ -98,6 +103,7 @@ module netcdf_io
     end subroutine
 
     subroutine getVar3DatZlevel_real(fileid, varname_in_ncfile, z_index, time_index, varArr, units, long_name, error_string )
+        ! Read one vertical level of a three-dimensional time-varying variable.
         integer, intent(in) :: fileid, z_index, time_index
         character (*), intent(in) :: varname_in_ncfile, error_string
         character (len=units_len), intent(out) :: units
@@ -127,6 +133,7 @@ module netcdf_io
     end subroutine
 
     subroutine getVar2D_WithAttrs_real(fileid, varname_in_ncfile, time_index, varArr, units, long_name, error_string )
+        ! Read a two-dimensional field and return its common attributes.
         integer, intent(in) :: fileid, time_index
         character (*), intent(in) :: varname_in_ncfile, error_string
         character (len=units_len), intent(out) :: units
@@ -163,6 +170,7 @@ module netcdf_io
 
 
     subroutine defineDimension(file_id, dimlen, dim_id, dim_name, error_string)
+        ! Define one output NetCDF dimension.
         integer, intent(in) :: file_id, dimlen
         integer, intent(out):: dim_id 
         character(len=*), intent(in) :: dim_name, error_string
@@ -174,6 +182,7 @@ module netcdf_io
     end subroutine
 
     subroutine defineVariables(file_id, varname, vartype, coords_ids, var_id, att_names, att_values )
+        ! Define an output variable and attach its metadata.
 
         integer(kind=int_kind), intent(in) :: file_id, vartype
         character(len=*), intent(in) :: varname
@@ -212,6 +221,7 @@ module netcdf_io
     end subroutine
 
     subroutine write2dVar(fileName, varName, varArr)
+        ! Write a standalone two-dimensional real variable.
         character(len=*) , intent(in) :: fileName, varName
         integer :: arrshape(2), nx, ny
         real(kind=real_kind), intent(in) :: varArr(:, :)

@@ -1,3 +1,4 @@
+! Physical constants and numerical conversion factors used by the model.
 module constants
     use kinds
 
@@ -197,6 +198,7 @@ module constants
 !***********************************************************************
 
     subroutine init_constants
+    ! Initialize runtime constants such as pi, radians, and blank strings.
 
     implicit none
 

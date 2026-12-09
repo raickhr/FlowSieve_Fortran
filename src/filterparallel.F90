@@ -1,3 +1,4 @@
+! MPI-parallel spherical filtering and coarse-graining implementation.
 module filterparallel
     use kinds
     use mpiwrapper
@@ -14,6 +15,7 @@ module filterparallel
     contains
 
         subroutine init_filtering()
+            ! Initialize filter lengths and the number of filter outputs.
             if (taskid == MASTER) call set_num_filterlengths(config%nfilter)
 
             call MPI_BCAST(num_filterlengths, 1, MPI_INTEGER , MASTER, MPI_COMM_WORLD, i_err)
@@ -30,16 +32,19 @@ module filterparallel
         end subroutine
 
         subroutine set_num_filterlengths(n)
+            ! Set the number of spatial filter lengths.
             integer(kind=int_kind), intent(in) :: n
             num_filterlengths = n
         end subroutine
 
         subroutine set_arr_filterlength(list_filterlength)
+            ! Copy configured spatial filter lengths into module storage.
             real(kind=real_kind), intent(in) :: list_filterlength(:)
             arr_filterlengths = list_filterlength
         end subroutine
 
         subroutine dividework()
+            ! Divide horizontal grid columns among MPI ranks.
             integer :: avg_numcols, reminder, offset, counter, ncols
 
             allocate(arr_numcols_inallprocs(numtasks), &
@@ -70,11 +75,13 @@ module filterparallel
         end subroutine
 
         subroutine deallocate_filtervars()
+            ! Release filter-length and work-distribution arrays.
             deallocate(arr_filterlengths)
         end subroutine
 
 
         subroutine filter_allvars()
+            ! Filter every grid point owned by the current MPI rank.
             integer :: startJindex, endJindex, &
                     &  startIindex, endIindex, &
                     &  i_index, j_index
@@ -107,6 +114,7 @@ module filterparallel
         end subroutine
 
         subroutine coarseGrain_FieldsAtpoint(i_index, j_index)
+            ! Build neighborhoods, apply each kernel, and store one grid point.
             integer , intent(in) :: i_index, j_index
             ! local variables
 
@@ -167,6 +175,7 @@ module filterparallel
         end subroutine
 
         subroutine direct_filter_allVarsAtpoint(i_index, j_index)
+            ! Apply the direct filter path at one grid point.
             integer , intent(in) :: i_index, j_index
             ! local variables
 
@@ -359,6 +368,7 @@ module filterparallel
         end subroutine
 
         subroutine assignFilteredVars(nvars, i_index, j_index, filter_index, filteredFields)
+            ! Unpack filtered scalar/vector values into field arrays.
             integer, intent(in) :: nvars, i_index, j_index, filter_index
             real(kind=real_kind) :: filteredFields(nvars)
 
@@ -401,6 +411,7 @@ module filterparallel
         end subroutine
 
         subroutine assignFilteredHelmHoltzVars(nvars, i_index, j_index, filter_index, filteredFields)
+            ! Unpack filtered Helmholtz potential values into field arrays.
             integer, intent(in) :: nvars, i_index, j_index, filter_index
             real(kind=real_kind) :: filteredFields(nvars)
 
@@ -425,6 +436,7 @@ module filterparallel
         end subroutine
 
         subroutine assignCoarseGrainedVars(nvars, i_index, j_index, filter_index, filteredFields)
+            ! Unpack coarse-grained values into the output field arrays.
             integer, intent(in) :: nvars, i_index, j_index, filter_index
             real(kind=real_kind) :: filteredFields(nvars)
 
@@ -473,6 +485,7 @@ module filterparallel
             end do
         end subroutine
 
+        ! Construct and normalize the isotropic spherical filter kernel.
         subroutine get_kernel(i_index, j_index, &
             &       west_cornerindex, east_cornerindex, &
             &       south_cornerindex, north_cornerindex, &
@@ -532,6 +545,7 @@ module filterparallel
         end subroutine
 
         subroutine calc_greatCircDist(center_long, center_lat, xshape, yshape, arr_ULONG, arr_ULAT, distance, debugflag)
+            ! Calculate great-circle distance from one center to a grid patch.
             real(kind=real_kind), intent(in):: center_lat, center_long
             integer(kind=int_kind), intent(in) :: xshape, yshape
             real(kind=real_kind), intent(in) :: arr_ULONG( xshape, yshape), arr_ULAT( xshape, yshape)
@@ -568,6 +582,7 @@ module filterparallel
 
         end subroutine
 
+        ! Determine the grid-box bounds needed for a filter length.
         subroutine get_boxcorners_lat_lon_grid(i_index, j_index, filterlengthInKM, &
                                        &       west_cornerindex, east_cornerindex, &
                                        &       south_cornerindex, north_cornerindex, &
@@ -613,6 +628,7 @@ module filterparallel
         end subroutine
 
         subroutine get_filteredVals_allVars(nx, ny, nvars, allVars, arr_kernel, filtered_vars )
+            ! Apply one normalized kernel to all packed variables.
             integer(kind=int_kind) :: nx, ny, nvars
             real(kind=real_kind) :: allVars(nx,ny,nvars), arr_kernel(nx,ny)
             real(kind=real_kind), intent(out):: filtered_vars(nvars)

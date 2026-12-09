@@ -1,3 +1,4 @@
+! Input-file metadata shared by NetCDF readers and MPI ranks.
 module input_data_info
     use kinds
     use mpiwrapper
@@ -17,6 +18,7 @@ module input_data_info
     contains
 
     subroutine set_numfiles_numzlevels_ntimesinafile(n1, n2, n3, n4, tvar_name, vdim_name, wvdim_name)
+        ! Store file counts, vertical dimensions, time bounds, and coordinate names.
         integer(kind=int_kind), intent(in) :: n1, n2, n3, n4
         character(len=varname_len), intent(in) :: tvar_name, vdim_name, wvdim_name
         num_files = n1
@@ -29,6 +31,7 @@ module input_data_info
     end subroutine
 
     subroutine set_arr_z_index(list_z_levels, list_wz_levels)
+        ! Copy selected cell-center and face/edge vertical indices.
         integer(kind=int_kind) :: list_z_levels(:), list_wz_levels(:)
         arr_z_index = list_z_levels
         arr_wz_index = list_wz_levels
@@ -36,11 +39,13 @@ module input_data_info
 
 
     subroutine deallocate_inputData_info()
+        ! Release vertical-index arrays during cleanup.
         deallocate(arr_z_index)
         deallocate(arr_wz_index)
     end subroutine
 
     subroutine init_inputDataInfo()
+        ! Broadcast input metadata and allocate vertical coordinate arrays.
         if (taskid == MASTER) call set_numfiles_numzlevels_ntimesinafile(config%num_of_files_to_read, config%nz, &
                                                                          config%startTimeIndex, config%endTimeIndex, &
                                                                          config%timevar_name, config%vertdim_name, &

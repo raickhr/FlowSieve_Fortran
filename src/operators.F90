@@ -1,3 +1,4 @@
+! Finite-volume and finite-difference differential operators on the grid.
 module operators
     use kinds
     implicit none
@@ -5,6 +6,7 @@ module operators
     contains
 
     subroutine fromFaceCenterToEdge(phi, leftEdgePhi, rightEdgePhi, bottomEdgePhi, topEdgePhi)
+        ! Convert cell-center values into values on the four surrounding faces.
         real(kind = real_kind), intent(in) :: phi(:,:)
         real(kind = real_kind), allocatable, dimension(:,:), intent(out) :: leftEdgePhi, rightEdgePhi, &
                                                                          &  bottomEdgePhi, topEdgePhi
@@ -50,6 +52,7 @@ module operators
     end subroutine
 
     subroutine setBoundary(phi, boundary, boundaryType)
+        ! Apply the selected boundary condition to a two-dimensional field.
         real(kind=real_kind), intent(inout) :: phi(:,:)
         character(len=*), optional, intent(in) :: boundary, boundaryType
         character(len=50) :: bdry, bdryType
@@ -111,6 +114,7 @@ module operators
     end subroutine
 
     subroutine calcGradFV(phi, dxBottom, dxTop, dyLeft, dyRight, cellArea, gradX, grady)
+        ! Compute a finite-volume gradient from face values and cell geometry.
         real(kind=real_kind), intent(in), dimension(:,:) :: phi, dxBottom, dxTop, dyLeft, dyRight, cellArea
         real(kind=real_kind), intent(out), allocatable, dimension(:,:) :: gradX, grady
 
@@ -150,6 +154,7 @@ module operators
     end subroutine
 
     subroutine calcGradFD(phi, dx, dy, gradX, grady)
+        ! Compute a second-order finite-difference gradient.
         real(kind=real_kind), intent(in), dimension(:,:) :: phi, dx, dy
         real(kind=real_kind), intent(out), dimension(:,:) :: gradX, grady
 
@@ -215,6 +220,7 @@ module operators
     end subroutine
 
     subroutine calcGradFD2(phi, dx, dy, gradX, grady, accuracyOrder)
+        ! Compute a configurable-order finite-difference gradient.
         real(kind=real_kind), intent(in), dimension(:,:) :: phi, dx, dy
         real(kind=real_kind), intent(out), allocatable, dimension(:,:) :: gradX, grady
         integer, optional :: accuracyOrder 
@@ -310,6 +316,7 @@ module operators
     end subroutine
 
     subroutine calcHozDivVertCurl(uvel, vvel, dxBottom, dxTop, dyLeft, dyRight, cellArea, horzDiv, vertCurl)
+        ! Compute horizontal divergence and vertical curl using finite volumes.
         real(kind=real_kind), intent(in), dimension(:,:) :: uvel, vvel, dxBottom, dxTop, dyLeft, dyRight, cellArea
         real(kind=real_kind), intent(out), allocatable, dimension(:,:) :: horzDiv, vertCurl
 
@@ -354,6 +361,7 @@ module operators
     end subroutine
 
     subroutine calcHozDivVertCurlFD(uvel, vvel, dx, dy, horzDiv, vertCurl)
+        ! Compute divergence and curl with finite differences.
         real(kind=real_kind), intent(in), dimension(:,:) :: uvel, vvel, dx, dy
         real(kind=real_kind), intent(out), dimension(:,:) :: horzDiv, vertCurl
 
@@ -386,6 +394,7 @@ module operators
         deallocate(gradX_uvel, gradY_uvel, gradX_vvel, gradY_vvel, stat=ierr)
     end subroutine
 
+    ! Recover poloidal and toroidal velocity components from potentials.
     subroutine getPolTorVel(psi, phi, centerDX, centerDy, dxBottom, dxTop, dyLeft, dyRight, cellArea, &
                             polUvel, torUvel, polVvel, torVvel)
         real(kind=real_kind), intent(in), dimension(:,:) :: psi, phi, centerDX, centerDy, dxBottom, &
@@ -413,6 +422,7 @@ module operators
     end subroutine
 
     subroutine getPolTorVelFD(psi, phi, centerDX, centerDy, polUvel, torUvel, polVvel, torVvel)
+        ! Recover poloidal and toroidal velocities with finite differences.
         real(kind=real_kind), intent(in), dimension(:,:) :: psi, phi, centerDX, centerDy
         real(kind=real_kind), intent(out), dimension(:,:) :: polUvel, torUvel, polVvel, torVvel
 
@@ -445,6 +455,7 @@ module operators
 
 
     subroutine getFDcoefficients(coefficients, relPos, derOrder, accuracyOrder, scheme)
+        ! Construct finite-difference coefficients for the requested stencil.
         integer, intent(in) :: derOrder, accuracyOrder, scheme
         ! scheme are for the edge of the grid, 
         ! if 1 provides forward, if -1 backward FD scheme, if 0  use centeral FD scheme
@@ -742,6 +753,7 @@ module operators
         end select
     end subroutine
 
+    ! Build an output filename by replacing the input-file suffix.
     SUBROUTINE makeFileName(readFileName, suffix)
         IMPLICIT NONE
         CHARACTER(LEN=*), INTENT(IN) :: readFileName

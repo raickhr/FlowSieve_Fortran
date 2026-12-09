@@ -1,3 +1,4 @@
+! Fine-to-coarse grid reduction routines for the multigrid hierarchy.
 module coarsening
     use kinds
     use mpiwrapper
@@ -6,6 +7,7 @@ module coarsening
 
     contains
     subroutine coarsenField(nx, ny, factor, field, cellArea, outField, fieldWithPadding_out, cellAreaWithPadding_out)
+        ! Area-weight a scalar field onto a coarser grid and retain padding.
 #include "config.h"
         integer, intent(in):: nx, ny, factor
         real(kind=real_kind), intent(in) :: field(nx,  ny), cellArea(nx, ny)
@@ -120,6 +122,7 @@ module coarsening
     end subroutine
 
     subroutine coarsenFieldWeighted(nx, ny, factor, field, cellArea, outField, fieldWithPadding_out, cellAreaWithPadding_out)
+        ! Coarsen a field while explicitly applying cell-area weights.
 #include "config.h"
 
         integer, intent(in):: nx, ny, factor
@@ -250,6 +253,7 @@ module coarsening
     end subroutine
 
     subroutine coarsenLatLon(nx, ny, factor, LAT, LON, cLAT, cLON, latWithPadding_out, lonWithPadding_out)
+        ! Coarsen latitude/longitude coordinates and construct padded coordinates.
 #include "config.h"
         integer, intent(in):: nx, ny, factor
         real(kind=real_kind), intent(in) :: LAT(nx,  ny), LON(nx, ny)
@@ -390,6 +394,7 @@ module coarsening
     end subroutine
 
     subroutine coarsenDXDY(nx, ny, factor, DX, DY, cDX, cDY, dxWithPadding_out, dyWithPadding_out, downCenterUp)
+        ! Coarsen horizontal grid spacing and preserve boundary spacing values.
 #include "config.h"
         integer, intent(in):: nx, ny, factor, &
                               & downCenterUp       ! this variable is for location of the grid Distances
@@ -531,6 +536,7 @@ module coarsening
     end subroutine
 
     subroutine coarsenAREA(nx, ny, factor, cellArea, coarseCellArea, cellAreaWithPadding_out)
+        ! Aggregate fine-cell areas into coarse-cell areas.
 #include "config.h"
         integer, intent(in):: nx, ny, factor
         real(kind=real_kind), intent(in) :: cellArea(nx,  ny)
@@ -629,6 +635,7 @@ module coarsening
 
 
     subroutine coarsen_residual(nx, ny, factor, residual, cellArea, crs_residual)
+        ! Coarsen the packed residual vector used by the Helmholtz solver.
         integer, intent(in):: nx, ny, factor
         real(kind=real_kind), intent(in) :: residual(:), cellArea(nx, ny)
         real(kind=real_kind), allocatable, intent(out) :: crs_residual(:)

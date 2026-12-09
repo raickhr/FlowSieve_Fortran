@@ -1,3 +1,4 @@
+! Optional preprocessing operations applied before spatial filtering.
 module preprocess
     use kinds
     use constants
@@ -13,6 +14,7 @@ module preprocess
 
 
     subroutine laplaceSmoothLand()
+        ! Smooth land-point values while preserving ocean values.
         integer :: num2D_fields, avg_num2D_fields, rem_num2D_fields, &
                    counter, z_count, iti, offset, procid, ii, jj
 

@@ -1,3 +1,4 @@
+! Grid dimensions, geometry, and MPI distribution of grid metadata.
 module gridModule
     use kinds
     use constants
@@ -21,6 +22,7 @@ module gridModule
        
     contains
         subroutine set_size(nx, ny, nz)
+            ! Set global grid dimensions used by all array allocations.
             integer(kind=int_kind), intent(in) :: nx, ny, nz
             nxu = nx
             nyu = ny
@@ -28,6 +30,7 @@ module gridModule
         end subroutine
 
         subroutine allocate_gridVars()
+            ! Allocate arrays that store grid geometry and metrics.
             integer(kind=int_kind) :: ierr
 
             if (taskid == MASTER) call set_size(config%nx, config%ny, config%nz)
@@ -51,6 +54,7 @@ module gridModule
         end subroutine
 
         subroutine broadCastGridVars()
+            ! Broadcast dimensions and grid geometry from the master rank.
             call MPI_Barrier(MPI_COMM_WORLD, i_err)
 
             call MPI_BCAST(DXU, nxu*nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
@@ -66,6 +70,7 @@ module gridModule
         end subroutine
 
         subroutine deallocate_gridVars()
+            ! Release all grid arrays after processing is complete.
             deallocate( DXU, DYU,         &  ! {x,y} spacing centered at U points
                     &   ULAT, ULONG,      &  ! {latitude,longitude} of U points (radians)
                     &   UAREA,            &  ! area of U cells

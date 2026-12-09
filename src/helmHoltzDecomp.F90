@@ -1,3 +1,4 @@
+! PETSc-backed linear algebra for Helmholtz potential decomposition.
 module helmHoltzDecomp
 
 #include "petsc/finclude/petscdmda.h"
@@ -376,6 +377,7 @@ contains
     ! Create and populate the right-hand-side vectors.
     !=======================================================================
     subroutine set_rhs(self, nx, ny, centerDx, centerDy, uvel, vvel)
+        ! Assemble the distributed right-hand-side vector from velocity data.
 
         class(linearSystemMat), intent(inout) :: self
 
@@ -533,6 +535,7 @@ contains
     ! Reset the existing right-hand-side vectors.
     !=======================================================================
     subroutine reset_rhs(self, nx, ny, centerDx, centerDy, uvel, vvel)
+        ! Replace the right-hand side for a reused linear system.
 
         class(linearSystemMat), intent(inout) :: self
 
@@ -663,6 +666,7 @@ contains
     ! Create and populate the initial solution vector.
     !=======================================================================
     subroutine set_lhs(self, nx, ny, phi, psi)
+        ! Assemble the distributed left-hand-side vector from potentials.
 
         class(linearSystemMat), intent(inout) :: self
 
@@ -787,6 +791,7 @@ contains
     ! Reset the initial solution vector.
     !=======================================================================
     subroutine reset_lhs(self, nx, ny, phi, psi)
+        ! Replace the left-hand side for a reused linear system.
 
         class(linearSystemMat), intent(inout) :: self
 
@@ -889,6 +894,7 @@ contains
     ! into the phi and psi arrays.
     !=======================================================================
     subroutine get_lhsOnZero(self, nx, ny, phi, psi)
+        ! Gather the distributed solution and unpack phi and psi on rank zero.
 
         class(linearSystemMat), intent(in) :: self
 
@@ -979,6 +985,7 @@ contains
     ! using the conjugate-gradient method.
     !=======================================================================
     subroutine solve_system(self, maxIter, relTol, absTol, divTol)
+        ! Solve the normal equations with PETSc and check the residual norm.
 
         class(linearSystemMat), intent(inout) :: self
 

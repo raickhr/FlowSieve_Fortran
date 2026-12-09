@@ -1,3 +1,4 @@
+! Runtime configuration type and namelist reader for FlowSieve Fortran.
 module configurationMod
     use kinds
     use mpiwrapper
@@ -71,6 +72,7 @@ module configurationMod
         contains
 
         subroutine new_configuration(self)
+            ! Read all namelists and copy their values into the configuration object.
             class(configuration), intent(inout) :: self
 
             !Defining the configuration elements as a Data type
@@ -392,6 +394,7 @@ module configurationMod
         end subroutine new_configuration
 
         subroutine deallocate_vars(self)
+            ! Release allocatable configuration lists during program shutdown.
             class(configuration), intent(inout) :: self
             if (allocated(self%list_filenames)) deallocate(self%list_filenames)
             if (allocated(self%list_scalar2D_fieldsNames)) deallocate(self%list_scalar2D_fieldsNames) 
@@ -408,6 +411,7 @@ module configurationMod
         end subroutine
 
         subroutine init_config()
+            ! Construct the global configuration object on the master rank.
             ! Run the constructor for configuration object which also reads the configuration file
             if (taskid .EQ. MASTER) call config%construct()   
         end subroutine
