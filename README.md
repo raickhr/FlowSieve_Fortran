@@ -91,16 +91,35 @@ git clone --recurse-submodules https://github.com/raickhr/FlowSieve_Fortran.git
 cd FlowSieve_Fortran
 conda activate mpiNetCDF                 # or another environment with tests/requirements.txt
 make MKMF_TEMPLATE=config/mkmf/flowsieve-macos.mk
-make test
 ```
 
-`make test` runs both the standalone C-grid PETSc test and the full production
-test. The production test defaults to one MPI rank so a fresh clone has a
-predictable runtime. To use eight MPI processes and a larger 1024×512 fixture:
+The build command above is a one-time build. The production test does not invoke
+`make` and therefore does not rebuild the Fortran executable. To run it after
+building:
+
+```bash
+make analytical-full-sphere-test
+```
+
+The production namelist enables runtime verbose reporting, so the executable
+prints major steps and timings while it runs. The test defaults to one MPI rank
+so a fresh clone has a predictable runtime. To use eight MPI processes and a
+larger 1024×512 fixture:
 
 ```bash
 MPI_NPROCS=8 NX=1024 NY=512 make analytical-full-sphere-test
 ```
+
+To use another already-built executable, set `FLOWSEIVE_EXE`:
+
+```bash
+FLOWSEIVE_EXE=/path/to/FlowSieve_Fortran MPI_NPROCS=8 \
+  make analytical-full-sphere-test
+```
+
+`make test` runs both tests. The standalone test compiles its small test
+program when invoked; the production test only runs the existing production
+executable.
 
 Test source and generated test data remain under `tests/`. Compiled test
 executables are isolated under `build/tests/`, while the production executable

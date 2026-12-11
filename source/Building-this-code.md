@@ -94,12 +94,24 @@ The top-level Makefile runs `scripts/generate_makefile.sh`, which:
 4. Writes the generated Makefile to `build/FlowSieve_Fortran/Makefile`.
 5. Compiles and links `build/FlowSieve_Fortran/FlowSieve_Fortran`.
 
-To build in parallel after configuration:
+To configure and build the production executable once:
 
 ```bash
 make configure
 make -C build/FlowSieve_Fortran -j4 FlowSieve_Fortran
 ```
+
+The production test launcher does not rebuild this executable. After this
+one-time build, it runs only the Python input/diagnostic scripts and the
+existing executable:
+
+```bash
+make analytical-full-sphere-test
+```
+
+The test namelist enables runtime verbose reporting, which prints major steps
+and timings. Set `FLOWSEIVE_EXE` if the executable is stored outside
+`build/FlowSieve_Fortran/FlowSieve_Fortran`.
 
 On Stellar, set the PETSc and NetCDF-Fortran locations explicitly. If the
 active Python environment supplies `nf-config`, use that path:
@@ -237,11 +249,11 @@ generated analytical fixture. For example:
 MPI_NPROCS=8 NX=1024 NY=512 make analytical-full-sphere-test
 ```
 
-The script performs all four steps: it builds the full FlowSieve Fortran
-executable with the multigrid Helmholtz path, generates production C-grid input
+The script performs three steps: it generates production C-grid input
 and grid-metrics NetCDF files from the real spherical-harmonic mode with degree
 `n=5` and order `m=3`, writes a dedicated namelist, runs the full executable
-with eight MPI processes, and runs the Python verification.
+with the requested MPI processes, and runs the Python verification. It does not
+compile or rebuild the executable.
 The generated velocity is scaled to a peak component speed of approximately
 2 m s-1.
 
