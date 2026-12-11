@@ -31,7 +31,7 @@ available:
 
 - GNU Make
 - Perl 5, required by mkmf
-- Intel Fortran and Intel MPI, including `mpiifx`
+- Intel Fortran (`ifx`) and Intel MPI, including `mpiifx` or `mpiifort`
 - NetCDF-Fortran, including `nf-config`
 - PETSc
 
@@ -51,9 +51,32 @@ Check the commands before building:
 ```bash
 make --version
 perl --version
-command -v mpiifx
+command -v ifx
+command -v mpiifx || command -v mpiifort
 command -v nf-config
 ```
+
+The compiler wrapper must exist before running `make`. If all Intel MPI
+wrappers are missing, load the compiler module that provides Intel Fortran; the
+MPI module alone is not sufficient. On Princeton Stellar, a typical module
+setup is:
+
+```bash
+module load intel-oneapi/2024.2
+module load intel-mkl/2024.2
+module load intel-mpi/oneapi/2021.13
+module load fftw/oneapi-2024.2/intel-mpi/3.3.10
+module load hdf5/oneapi-2024.2/intel-mpi/1.14.4
+module load netcdf/oneapi-2024.2/hdf5-1.14.4/intel-mpi/4.9.2
+
+which ifx
+which mpiifx
+which mpiifort
+```
+
+If these commands return nothing, use `module spider` to find the Stellar
+Intel compiler module that supplies Fortran. Do not proceed until `ifx` and an
+Intel MPI Fortran wrapper are visible.
 
 ## 3. Configure and build
 
@@ -76,6 +99,28 @@ To build in parallel after configuration:
 ```bash
 make configure
 make -C build/FlowSieve_Fortran -j4 FlowSieve_Fortran
+```
+
+On Stellar, set the PETSc and NetCDF-Fortran locations explicitly. If the
+active Python environment supplies `nf-config`, use that path:
+
+```bash
+export PETSC_DIR=/home/$USER/software/petsc_intel_oneapi
+export NF_CONFIG="$CONDA_PREFIX/bin/nf-config"
+command -v "$NF_CONFIG"
+
+make clean
+make MKMF_TEMPLATE=config/mkmf/flowsieve-intel.mk \
+     FC=mpiifx LD=mpiifx \
+     PETSC_DIR="$PETSC_DIR" NF_CONFIG="$NF_CONFIG"
+```
+
+Use `FC=mpiifort LD=mpiifort` if that is the Intel MPI wrapper provided by
+Stellar. If `nf-config` is not found, install NetCDF-Fortran in the active
+environment or locate the site copy with:
+
+```bash
+find /usr/local /opt -name nf-config -type f -perm -111 2>/dev/null
 ```
 
 ## 4. Configure site-specific dependencies
@@ -146,10 +191,12 @@ Or provide an external mkmf installation using `MKMF` and `LIST_PATHS`.
 Install NetCDF-Fortran or set `NF_CONFIG` to the full path of its
 `nf-config` executable.
 
-### `mpiifx: command not found`
+### `ifx`, `mpiifx`, or `mpiifort: command not found`
 
-Load the Intel oneAPI/MPI environment or adapt
-`config/mkmf/flowsieve-intel.mk` for the compiler available on your system.
+This is a compiler/module setup problem, not a source-code problem. Load the
+Stellar module that provides Intel Fortran and Intel MPI, then verify with
+`which ifx` and `which mpiifx` or `which mpiifort`. Override `FC` and `LD` on
+the `make` command line if the available wrapper has a different name.
 
 ## Analytical Full Sphere Helmholtz Decomposition test
 
@@ -164,6 +211,24 @@ make MKMF_TEMPLATE=config/mkmf/flowsieve-macos.mk
 make test
 ```
 
+On Stellar, keep the Intel/MPI modules loaded and use the Intel mkmf profile:
+
+```bash
+conda activate mpiNetCDF
+python -m pip install -r tests/requirements.txt
+export PETSC_DIR=/home/$USER/software/petsc_intel_oneapi
+export NF_CONFIG="$CONDA_PREFIX/bin/nf-config"
+
+FC=mpiifx PETSC_PREFIX="$PETSC_DIR" \
+  NETCDF_PREFIX="$(dirname "$(dirname "$(command -v nf-config)")")" \
+  NF_CONFIG="$NF_CONFIG" make cgrid-test
+MPI_NPROCS=8 NX=1024 NY=512 make analytical-full-sphere-test \
+     MKMF_TEMPLATE=config/mkmf/flowsieve-intel.mk \
+     FC=mpiifx LD=mpiifx PETSC_DIR="$PETSC_DIR" NF_CONFIG="$NF_CONFIG"
+```
+
+Use `mpiifort` in both places if that is the wrapper provided by Stellar.
+
 The production launcher defaults to one MPI rank for a predictable fresh-clone
 test. Set `MPI_NPROCS=8` for an eight-rank run; set `NX` and `NY` to change the
 generated analytical fixture. For example:
@@ -173,7 +238,7 @@ MPI_NPROCS=8 NX=1024 NY=512 make analytical-full-sphere-test
 ```
 
 The script performs all four steps: it builds the full FlowSieve Fortran
-executable with the multigrid Helmholtz path, generates production A-grid input
+executable with the multigrid Helmholtz path, generates production C-grid input
 and grid-metrics NetCDF files from the real spherical-harmonic mode with degree
 `n=5` and order `m=3`, writes a dedicated namelist, runs the full executable
 with eight MPI processes, and runs the Python verification.
@@ -192,8 +257,8 @@ All analytical test artifacts are kept under
 - `production/plots/production_decomposed_diagnostics.png`: divergence of the divergence-free
   component and curl of the curl-free component, with their L2 norms.
 
-The default eight-process MPI run matches the eight cores on the Apple M3
-machine. Override it with `MPI_NPROCS`, `PYTHON`, `MPIEXEC`, `NX`, `NY`, `M`,
+The production launcher defaults to one MPI process. Override it with
+`MPI_NPROCS`, `PYTHON`, `MPIEXEC`, `NX`, `NY`, `M`,
 or `N` if needed. The default spherical-harmonic mode is `m=3`, `n=5`; for
 example, to run `m=2`, `n=6`:
 

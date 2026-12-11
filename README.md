@@ -35,6 +35,52 @@ The command creates `build/FlowSieve_Fortran/path_names` and
 and `NF_CONFIG` when they differ from the defaults in
 `config/mkmf/flowsieve-intel.mk`.
 
+### Princeton Stellar HPC
+
+Load the Intel/MPI and scientific-library modules before building:
+
+```bash
+module load intel-oneapi/2024.2
+module load intel-mkl/2024.2
+module load intel-mpi/oneapi/2021.13
+module load fftw/oneapi-2024.2/intel-mpi/3.3.10
+module load hdf5/oneapi-2024.2/intel-mpi/1.14.4
+module load netcdf/oneapi-2024.2/hdf5-1.14.4/intel-mpi/4.9.2
+
+which ifx
+which mpiifx || which mpiifort
+```
+
+Activate the Python environment separately for the test dependencies. Set
+`NF_CONFIG` to the `nf-config` supplied by that environment or by Stellar:
+
+```bash
+conda activate mpiNetCDF
+python -m pip install -r tests/requirements.txt
+export PETSC_DIR=/home/$USER/software/petsc_intel_oneapi
+export NF_CONFIG="$CONDA_PREFIX/bin/nf-config"
+
+make MKMF_TEMPLATE=config/mkmf/flowsieve-intel.mk \
+     FC=mpiifx LD=mpiifx PETSC_DIR="$PETSC_DIR" NF_CONFIG="$NF_CONFIG"
+```
+
+If Stellar provides `mpiifort` rather than `mpiifx`, use `FC=mpiifort LD=mpiifort`.
+If `which ifx` or the MPI wrapper returns nothing, use `module spider` to find
+the Intel Fortran compiler module; the MPI module alone may not provide the
+Fortran compiler wrapper.
+
+Run the tests on Stellar with the same dependency overrides:
+
+```bash
+FC=mpiifx PETSC_PREFIX="$PETSC_DIR" \
+  NETCDF_PREFIX="$(dirname "$(dirname "$(command -v nf-config)")")" \
+  NF_CONFIG="$NF_CONFIG" make cgrid-test
+
+MPI_NPROCS=8 NX=1024 NY=512 make analytical-full-sphere-test \
+  MKMF_TEMPLATE=config/mkmf/flowsieve-intel.mk \
+  FC=mpiifx LD=mpiifx PETSC_DIR="$PETSC_DIR" NF_CONFIG="$NF_CONFIG"
+```
+
 ## Running tests after cloning
 
 The repository contains the mkmf submodule and test launchers. After installing
@@ -55,6 +101,10 @@ predictable runtime. To use eight MPI processes and a larger 1024×512 fixture:
 ```bash
 MPI_NPROCS=8 NX=1024 NY=512 make analytical-full-sphere-test
 ```
+
+Test source and generated test data remain under `tests/`. Compiled test
+executables are isolated under `build/tests/`, while the production executable
+is kept under `build/FlowSieve_Fortran/`.
 
 The Python packages required by the test scripts are listed in
 `tests/requirements.txt` and can be installed with:

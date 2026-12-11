@@ -1,6 +1,7 @@
 **/*.o
 **/*.mod
 build/FlowSieve_Fortran/
+build/tests/
 **/__pycache__/
 tests/**/analytical_full_sphere_helmholtz_test
 tests/**/cgrid_helmholtz_test
