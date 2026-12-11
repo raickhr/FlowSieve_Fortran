@@ -244,9 +244,12 @@ Use `mpiifort` in both places if that is the wrapper provided by Stellar. The
 production launcher manages `mpiNetCDF` itself: it activates the environment
 for Python input generation, deactivates it for the Fortran/MPI executable,
 then reactivates it for Python verification and plotting. Set `CONDA_ENV` to
-override the environment name. If Conda initialization is stored in a custom
-script such as `~/runConda.sh`, the launcher sources it automatically; override
-the path with `CONDA_INIT_SCRIPT` if necessary.
+override the environment name. The launcher deactivates the Conda layers before
+resolving `mpirun`; set `CONDA_DEACTIVATE_COUNT` if your site requires a
+different number of deactivations. Set `MPIEXEC_PATH` explicitly when a
+specific MPI installation must be used. If Conda initialization is stored in
+a custom script such as `~/runConda.sh`, the launcher sources it automatically;
+override the path with `CONDA_INIT_SCRIPT` if necessary.
 
 The production launcher defaults to one MPI rank for a predictable fresh-clone
 test. Set `MPI_NPROCS=8` for an eight-rank run; set `NX` and `NY` to change the
@@ -305,3 +308,22 @@ The standalone test writes its input, output, and plots under
 `tests/analytical_vel_Helmholtz_decomp_test/standalone/`; its figures are
 `plots/velocity_reconstruction.png` and
 `plots/decomposed_field_diagnostics.png`.
+
+The standalone solver uses the same discrete solver formulation as the
+production code: it forms (A^T A) and (A^T b), then solves the resulting
+system with PETSc conjugate gradients and GAMG preconditioning. Its matrix is
+kept on `PETSC_COMM_SELF` so the compact test executable remains independent
+of the production MPI decomposition; the production path uses the same
+operator and solver with distributed PETSc matrices.
+
+The standalone and production runtimes should not be interpreted as a direct
+parallel speed comparison. Standalone assembles one local matrix and performs
+one solve. Production also assembles every configured multigrid level,
+performs residual-correction solves, and synchronizes distributed PETSc data.
+Those setup and communication costs can make production slower on a single
+node or moderate grid, even with eight MPI ranks. For a fair solver comparison,
+set `ncoarse_levels = 1` and use identical grid and tolerance settings. Use
+the `4, 2, 1` hierarchy when measuring the production configuration intended
+for large distributed domains. Multiple MPI ranks do not parallelize the
+standalone matrix because it uses `PETSC_COMM_SELF`; each rank would instead
+construct an independent copy.

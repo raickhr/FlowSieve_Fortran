@@ -2,16 +2,18 @@
 set -euo pipefail
 
 # Run this test from any directory.  Optional overrides include NX, NY, M, N,
-# MPI_NPROCS, MPIEXEC, PYTHON, TEST_DIR, FLOWSEIVE_EXE, CONDA_ENV, and
-# CONDA_INIT_SCRIPT.
+# MPI_NPROCS, MPIEXEC, MPIEXEC_PATH, PYTHON, TEST_DIR, FLOWSEIVE_EXE,
+# CONDA_ENV, and CONDA_INIT_SCRIPT.
 ROOT_DIR=$(cd "$(dirname "$0")/../../.." && pwd)
 TEST_DIR=${TEST_DIR:-$(cd "$(dirname "$0")" && pwd)}
 PYTHON_SCRIPT="$ROOT_DIR/tests/analytical_vel_Helmholtz_decomp_test/analytical_full_sphere_helmholtz_test.py"
 MPIEXEC=${MPIEXEC:-mpirun}
+MPIEXEC_PATH=${MPIEXEC_PATH:-}
 MPI_NPROCS=${MPI_NPROCS:-1}
 FLOWSEIVE_EXE=${FLOWSEIVE_EXE:-$ROOT_DIR/build/FlowSieve_Fortran/FlowSieve_Fortran}
 CONDA_ENV=${CONDA_ENV:-mpiNetCDF}
 CONDA_INIT_SCRIPT=${CONDA_INIT_SCRIPT:-$HOME/runConda.sh}
+CONDA_DEACTIVATE_COUNT=${CONDA_DEACTIVATE_COUNT:-2}
 PETSC_OPTIONS=${PETSC_OPTIONS:-''}
 NX=${NX:-256}
 NY=${NY:-128}
@@ -65,16 +67,25 @@ activate_python_environment
     --production-input "$TEST_DIR/input/input.nc" \
     --nx "$NX" --ny "$NY" --m "$M" --n "$N" --grid-type "$GRID_TYPE"
 
-echo "[2/4] Deactivating $CONDA_ENV and running decomposition with $MPI_NPROCS MPI processes"
-set +u
-conda deactivate
-conda_status=$?
-set -u
-if [[ "$conda_status" -ne 0 ]]; then
-    exit "$conda_status"
+echo "[2/4] Deactivating Conda and running decomposition with $MPI_NPROCS MPI processes"
+for ((deactivate_index=1; deactivate_index<=CONDA_DEACTIVATE_COUNT; deactivate_index++)); do
+    set +u
+    conda deactivate
+    conda_status=$?
+    set -u
+    if [[ "$conda_status" -ne 0 ]]; then
+        exit "$conda_status"
+    fi
+done
+if [[ -z "$MPIEXEC_PATH" ]]; then
+    MPIEXEC_PATH=$(command -v "$MPIEXEC" || true)
+fi
+if [[ -z "$MPIEXEC_PATH" || ! -x "$MPIEXEC_PATH" ]]; then
+    echo "MPI launcher not found after Conda deactivation: $MPIEXEC" >&2
+    exit 1
 fi
 (cd "$TEST_DIR" && \
-    "$MPIEXEC" -n "$MPI_NPROCS" "$FLOWSEIVE_EXE" \
+    "$MPIEXEC_PATH" -n "$MPI_NPROCS" "$FLOWSEIVE_EXE" \
     $PETSC_OPTIONS \
     < flowsieve.in)
 

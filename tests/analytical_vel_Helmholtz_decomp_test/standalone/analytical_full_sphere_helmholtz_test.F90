@@ -184,8 +184,8 @@ contains
         real(dp), intent(out) :: phi(:,:), psi(:,:)
         integer, intent(in) :: nx, ny
         integer, intent(out) :: mpi_rank
-        Mat :: A
-        Vec :: b, x
+        Mat :: A, normalA
+        Vec :: b, normal_b, x
         KSP :: ksp
         PC :: pc
         PetscScalar, pointer :: xptr(:)
@@ -218,17 +218,24 @@ contains
         call MatAssemblyEnd(A, MAT_FINAL_ASSEMBLY, ierr)
         call VecAssemblyBegin(b, ierr)
         call VecAssemblyEnd(b, ierr)
-        call KSPCreate(PETSC_COMM_WORLD, ksp, ierr)
-        ! Solve the rectangular least-squares problem directly.  Forming
-        ! normal equations squares the condition number and causes the
-        ! higher-resolution spherical-harmonic test to stagnate.
-        call KSPSetOperators(ksp, A, A, ierr)
-        call KSPSetType(ksp, KSPLSQR, ierr)
+        ! Match the production solver: form the normal-equation operator and
+        ! right-hand side, then solve with CG and GAMG preconditioning.
+        call MatTransposeMatMult(A, A, MAT_INITIAL_MATRIX, PETSC_DEFAULT_REAL, normalA, ierr)
+        if (ierr /= 0) error stop 'MatTransposeMatMult failed'
+        call VecCreate(PETSC_COMM_SELF, normal_b, ierr)
+        call VecSetSizes(normal_b, PETSC_DECIDE, col_count, ierr)
+        call VecSetFromOptions(normal_b, ierr)
+        call MatMultTranspose(A, b, normal_b, ierr)
+        if (ierr /= 0) error stop 'MatMultTranspose failed'
+
+        call KSPCreate(PETSC_COMM_SELF, ksp, ierr)
+        call KSPSetOperators(ksp, normalA, normalA, ierr)
+        call KSPSetType(ksp, KSPCG, ierr)
         call KSPGetPC(ksp, pc, ierr)
-        call PCSetType(pc, PCNONE, ierr)
+        call PCSetType(pc, PCGAMG, ierr)
         call KSPSetTolerances(ksp, 1.0e-13_dp, 1.0e-25_dp, 1.0e8_dp, 20000, ierr)
         call KSPSetFromOptions(ksp, ierr)
-        call KSPSolve(ksp, b, x, ierr)
+        call KSPSolve(ksp, normal_b, x, ierr)
         if (ierr /= 0) error stop 'KSPSolve failed'
 
         call VecGetArrayRead(x, xptr, ierr)
@@ -245,8 +252,10 @@ contains
         call VecRestoreArrayRead(x, xptr, ierr)
         call KSPDestroy(ksp, ierr)
         call VecDestroy(x, ierr)
+        call VecDestroy(normal_b, ierr)
         call VecDestroy(b, ierr)
         call MatDestroy(A, ierr)
+        call MatDestroy(normalA, ierr)
         call PetscFinalize(ierr)
     end subroutine solve_cgrid
 

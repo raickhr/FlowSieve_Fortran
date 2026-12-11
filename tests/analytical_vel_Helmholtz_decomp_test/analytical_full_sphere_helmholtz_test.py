@@ -512,8 +512,11 @@ def verify_production_fixture(input_path: Path, output_path: Path, plot_dir: Pat
                                                                       (axes[1], (v, v_reconstructed, v_reconstructed-v), "v", v_lon, v_lat, v_rms, v_max)):
             titles = (f"Original {component}", f"Reconstructed {component}",
                       f"Difference {component}\nRMS={rms:.3e}, max={maximum:.3e} m/s")
+            component_norm = symmetric_norm(values[0])
             for panel_index, (axis, field, title) in enumerate(zip(row, values, titles)):
-                norm = rms_norm(rms) if panel_index == 2 else symmetric_norm(field)
+                # Use the original component's scale for both original and
+                # reconstructed panels; differences retain their RMS scale.
+                norm = rms_norm(rms) if panel_index == 2 else component_norm
                 image = axis.pcolormesh(np.rad2deg(xcoord), np.rad2deg(ycoord), field.T, shading="auto", cmap=cmocean.cm.balance, norm=norm)
                 figure.colorbar(image, ax=axis, extend="both")
                 axis.set_title(title)
@@ -521,12 +524,12 @@ def verify_production_fixture(input_path: Path, output_path: Path, plot_dir: Pat
                 axis.set_ylabel("latitude (degrees)")
         figure.savefig(plot_dir / "production_velocity_reconstruction.png", dpi=150)
         plt.close(figure)
-        figure, axes = plt.subplots(2, 3, figsize=(18, 10), constrained_layout=True)
+        figure, axes = plt.subplots(2, 2, figsize=(12, 10), constrained_layout=True)
         diagnostic_panels = (
-            (axes[0], (div_original, div_div, div_original - div_div),
-             ("Original divergence", "divFree divergence", "Divergence residual"), div_lon, div_lat),
-            (axes[1], (curl_original, curl_curl, curl_original - curl_curl),
-             ("Original curl", "curlFree curl", "Curl residual"), curl_lon, curl_lat),
+            (axes[0], (div_original, div_div),
+             ("Original divergence", "divFree divergence"), div_lon, div_lat),
+            (axes[1], (curl_original, curl_curl),
+             ("Original curl", "curlFree curl"), curl_lon, curl_lat),
         )
         for row, fields, titles, xcoord, ycoord in diagnostic_panels:
             for axis, field, title in zip(row, fields, titles):
@@ -636,8 +639,11 @@ def plot_summary(path: Path, plot_dir: Path) -> dict[str, float]:
             f"Reconstructed {component}",
             f"{component} difference\nRMS={rms:.3e}, max={maximum:.3e} m/s",
         )
+        component_norm = symmetric_norm(values[0])
         for panel_index, (axis, field, title) in enumerate(zip(row, values, titles)):
-            norm = rms_norm(rms) if panel_index == 2 else symmetric_norm(field)
+            # Keep reconstructed u/v directly comparable with their original
+            # component by reusing the original field's color limits.
+            norm = rms_norm(rms) if panel_index == 2 else component_norm
             image = axis.pcolormesh(
                 np.rad2deg(x), np.rad2deg(y),
                 field[:, 1:-1].T if component == "u" else field[1:-1, :].T,
@@ -661,12 +667,12 @@ def plot_summary(path: Path, plot_dir: Path) -> dict[str, float]:
 
     div_lon, div_lat = lon[1:-1], lat[1:-1]
     curl_lon, curl_lat = 0.5 * (lon[:-1] + lon[1:]), 0.5 * (lat[:-1] + lat[1:])
-    figure, axes = plt.subplots(2, 3, figsize=(18, 10), constrained_layout=True)
+    figure, axes = plt.subplots(2, 2, figsize=(12, 10), constrained_layout=True)
     diagnostic_panels = (
-        (axes[0], (div_original, div_div_free, div_original - div_div_free),
-         ("Original divergence", "divFree divergence", "Divergence residual"), div_lon, div_lat),
-        (axes[1], (curl_original, curl_curl_free, curl_original - curl_curl_free),
-         ("Original curl", "curlFree curl", "Curl residual"), curl_lon, curl_lat),
+        (axes[0], (div_original, div_div_free),
+         ("Original divergence", "divFree divergence"), div_lon, div_lat),
+        (axes[1], (curl_original, curl_curl_free),
+         ("Original curl", "curlFree curl"), curl_lon, curl_lat),
     )
     for row, fields, titles, xcoord, ycoord in diagnostic_panels:
         for axis, field, title in zip(row, fields, titles):

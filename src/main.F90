@@ -23,6 +23,7 @@ program main
     ! Read namelists and distribute the runtime configuration.
     t_phase = MPI_Wtime()
     call init_config()
+    call broadcast_config()
     if (config%verbose .and. taskid == MASTER) write(*,'(A,F10.3,A)') 'PROFILE config: ', MPI_Wtime()-t_phase, ' s'
 
     if (config%verbose .and. taskid == MASTER) print *, 'TRACE: configuration loaded'

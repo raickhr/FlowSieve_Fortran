@@ -120,7 +120,10 @@ FLOWSEIVE_EXE=/path/to/FlowSieve_Fortran MPI_NPROCS=8 \
 The production launcher automatically activates the `mpiNetCDF` environment
 for Python input generation, deactivates it while running the Fortran/MPI
 executable, and reactivates it for Python verification and plotting. Override
-the environment name with `CONDA_ENV` if needed. If Conda initialization is
+the environment name with `CONDA_ENV` if needed. It deactivates the Conda
+layers before resolving `mpirun`; set `CONDA_DEACTIVATE_COUNT` if your site
+requires a different number of deactivations. Set `MPIEXEC_PATH` explicitly if
+the executable must use a specific MPI installation. If Conda initialization is
 stored in a custom script such as `~/runConda.sh`, the launcher sources it
 automatically; override the path with `CONDA_INIT_SCRIPT`. The standalone test compiles
 its small test program when invoked; the production test only runs the existing
@@ -129,6 +132,119 @@ production executable.
 Test source and generated test data remain under `tests/`. Compiled test
 executables are isolated under `build/tests/`, while the production executable
 is kept under `build/FlowSieve_Fortran/`.
+
+### Standalone versus production performance
+
+The standalone and production tests are not equivalent performance workloads.
+The standalone program assembles one local matrix and performs one solve. It
+does not distribute work across MPI ranks. The production program builds the
+configured multigrid hierarchy, assembles matrices at each coarse level,
+performs residual-correction solves, and synchronizes distributed PETSc data
+between MPI ranks. Consequently, production can be slower on a single node or
+on moderate grids even with eight MPI processes; communication and hierarchy
+setup can exceed the available parallel speedup.
+
+For a fair solver comparison, use the same grid, tolerances, and one coarse
+level (`ncoarse_levels = 1`). Use the full `4, 2, 1` hierarchy when measuring
+the production configuration intended for large distributed domains. Launching
+the standalone executable with multiple MPI ranks does not parallelize its
+matrix because it uses `PETSC_COMM_SELF`; each rank would create an independent
+copy of the test.
+
+## Discrete Helmholtz matrix system
+
+For a C-grid vector field, FlowSieve solves for the scalar potentials
+\(\phi\) and \(\psi\) using the distributed rectangular system
+
+$$
+\mathbf{A}\mathbf{x} \simeq \mathbf{b},
+$$
+
+where the unknown vector is
+
+$$
+\mathbf{x}
+=
+\begin{bmatrix}
+\boldsymbol{\phi}\\[2pt]
+\boldsymbol{\psi}
+\end{bmatrix}.
+$$
+
+The potential locations and number of unknowns are
+
+$$
+\boldsymbol{\phi} \in \mathbb{R}^{nx\,ny},
+\qquad
+\boldsymbol{\psi} \in \mathbb{R}^{(nx-1)(ny-1)},
+$$
+
+so that
+
+$$
+n_{\mathrm{cols}}
+= nx\,ny + (nx-1)(ny-1).
+$$
+
+The rows of \(\mathbf{A}\) represent the interior C-grid velocity
+relations. At \(u\)-edge points,
+
+$$
+u
+= \frac{\partial \phi}{\partial x}
+- \frac{\partial \psi}{\partial y},
+$$
+
+and at \(v\)-edge points,
+
+$$
+v
+= \frac{\partial \phi}{\partial y}
++ \frac{\partial \psi}{\partial x}.
+$$
+
+The right-hand side is
+
+$$
+\mathbf{b}
+=
+\begin{bmatrix}
+\boldsymbol{u}\\
+\boldsymbol{v}\\
+0\\
+0
+\end{bmatrix},
+$$
+
+where the final two rows fix the arbitrary constant (gauge) of each
+potential. The number of matrix rows is
+
+$$
+n_{\mathrm{rows}}
+= (nx-1)(ny-2)
+ + (nx-2)(ny-1)
+ + 2.
+$$
+
+The production solver forms the normal equations
+
+$$
+\mathbf{A}^{T}\mathbf{A}\mathbf{x}
+= \mathbf{A}^{T}\mathbf{b},
+$$
+
+and solves them with conjugate gradients and PETSc GAMG multigrid
+preconditioning. This reduces the iteration and communication cost for large
+distributed grids. The original rectangular least-squares objective is
+
+$$
+\underset{\mathbf{x}}{\operatorname{minimize}}
+\;\left\|\mathbf{A}\mathbf{x}-\mathbf{b}\right\|_2.
+$$
+
+The normal-equation solve is an algebraic way to minimize that objective. It
+can amplify conditioning, so reconstruction and divergence/curl diagnostics
+remain part of every production test.
 
 The Python packages required by the test scripts are listed in
 `tests/requirements.txt` and can be installed with:

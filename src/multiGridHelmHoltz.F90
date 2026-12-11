@@ -241,9 +241,8 @@ module multiGridHelmHoltz
         end subroutine
 
         subroutine delMultiGrid()
-            ! Destroy all multigrid levels and PETSc solver objects.
+            ! Destroy all multigrid levels. PETSc is finalized at program exit.
             deallocate(multiGrid, factorList)
-            call finalizePETSC()
         end subroutine
 
         ! Solve the Helmholtz problem across the configured coarse levels.

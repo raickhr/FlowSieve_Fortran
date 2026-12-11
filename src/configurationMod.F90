@@ -542,4 +542,114 @@ module configurationMod
             if (taskid .EQ. MASTER) call config%construct()   
         end subroutine
 
+        subroutine broadcast_config()
+            ! Broadcast the namelist configuration read by the master rank.
+            ! Every MPI rank must make the same control-flow decisions.
+            integer :: n, ierr
+
+            call MPI_BCAST(config%InputPath, pathname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%grid_type, 16, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%domain_type, 16, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%coordinate_units, 16, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%longitude_name, varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%latitude_name, varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%longitude_u_name, varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%latitude_u_name, varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%longitude_v_name, varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%latitude_v_name, varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%timevar_name, varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%vertdim_name, varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%vertical_axis_type, 16, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%OutputPath, pathname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+
+            call MPI_BCAST(config%num_of_files_to_read, 1, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%num_of_scalar2D_fields_to_read, 1, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%num_of_scalar3D_fields_to_read, 1, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%num_of_vector2D_fields_to_read, 1, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%num_of_vector3D_fields_to_read, 1, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%startTimeIndex, 1, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%endTimeIndex, 1, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%nx, 1, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%ny, 1, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%nz, 1, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%nt, 1, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%ncoarse_levels, 1, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%max_iterations, 1, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%nfilter, 1, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%num_iti_laplace_smooth, 1, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%abs_tol, 1, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%rel_tol, 1, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%div_tol, 1, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
+
+            call MPI_BCAST(config%do_land_fill, 1, MPI_LOGICAL, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%do_helmholtz, 1, MPI_LOGICAL, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%do_filtering, 1, MPI_LOGICAL, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%verbose, 1, MPI_LOGICAL, MASTER, MPI_COMM_WORLD, ierr)
+
+            if (taskid /= MASTER) then
+                if (config%num_of_files_to_read > 0) allocate(config%list_filenames(config%num_of_files_to_read))
+                if (config%num_of_scalar2D_fields_to_read > 0) allocate(config%list_scalar2D_fieldsNames(config%num_of_scalar2D_fields_to_read))
+                if (config%num_of_scalar3D_fields_to_read > 0) allocate(config%list_scalar3D_fieldsNames(config%num_of_scalar3D_fields_to_read))
+                if (config%num_of_vector2D_fields_to_read > 0) then
+                    allocate(config%list_vector2DX_fieldsNames(config%num_of_vector2D_fields_to_read))
+                    allocate(config%list_vector2DY_fieldsNames(config%num_of_vector2D_fields_to_read))
+                endif
+                if (config%num_of_vector3D_fields_to_read > 0) then
+                    allocate(config%list_vector3DX_fieldsNames(config%num_of_vector3D_fields_to_read))
+                    allocate(config%list_vector3DY_fieldsNames(config%num_of_vector3D_fields_to_read))
+                    allocate(config%list_vector3DZ_fieldsNames(config%num_of_vector3D_fields_to_read))
+                endif
+                if (config%ncoarse_levels > 0) allocate(config%list_coarse_factor_levels(config%ncoarse_levels))
+                if (config%nfilter > 0) allocate(config%list_filterLength(config%nfilter))
+                allocate(config%scalar2D_fill_method(max(1,config%num_of_scalar2D_fields_to_read)), &
+                         config%scalar2D_fill_value(max(1,config%num_of_scalar2D_fields_to_read)))
+                allocate(config%scalar3D_fill_method(max(1,config%num_of_scalar3D_fields_to_read)), &
+                         config%scalar3D_fill_value(max(1,config%num_of_scalar3D_fields_to_read)))
+                allocate(config%vector2DX_fill_method(max(1,config%num_of_vector2D_fields_to_read)), &
+                         config%vector2DX_fill_value(max(1,config%num_of_vector2D_fields_to_read)))
+                allocate(config%vector2DY_fill_method(max(1,config%num_of_vector2D_fields_to_read)), &
+                         config%vector2DY_fill_value(max(1,config%num_of_vector2D_fields_to_read)))
+                allocate(config%vector3DX_fill_method(max(1,config%num_of_vector3D_fields_to_read)), &
+                         config%vector3DX_fill_value(max(1,config%num_of_vector3D_fields_to_read)))
+                allocate(config%vector3DY_fill_method(max(1,config%num_of_vector3D_fields_to_read)), &
+                         config%vector3DY_fill_value(max(1,config%num_of_vector3D_fields_to_read)))
+                allocate(config%vector3DZ_fill_method(max(1,config%num_of_vector3D_fields_to_read)), &
+                         config%vector3DZ_fill_value(max(1,config%num_of_vector3D_fields_to_read)))
+            endif
+
+            if (config%num_of_files_to_read > 0) call MPI_BCAST(config%list_filenames, config%num_of_files_to_read*filename_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            if (config%num_of_scalar2D_fields_to_read > 0) call MPI_BCAST(config%list_scalar2D_fieldsNames, config%num_of_scalar2D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            if (config%num_of_scalar3D_fields_to_read > 0) call MPI_BCAST(config%list_scalar3D_fieldsNames, config%num_of_scalar3D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            if (config%num_of_vector2D_fields_to_read > 0) then
+                call MPI_BCAST(config%list_vector2DX_fieldsNames, config%num_of_vector2D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+                call MPI_BCAST(config%list_vector2DY_fieldsNames, config%num_of_vector2D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            endif
+            if (config%num_of_vector3D_fields_to_read > 0) then
+                call MPI_BCAST(config%list_vector3DX_fieldsNames, config%num_of_vector3D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+                call MPI_BCAST(config%list_vector3DY_fieldsNames, config%num_of_vector3D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+                call MPI_BCAST(config%list_vector3DZ_fieldsNames, config%num_of_vector3D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            endif
+            if (config%ncoarse_levels > 0) call MPI_BCAST(config%list_coarse_factor_levels, config%ncoarse_levels, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
+            if (config%nfilter > 0) call MPI_BCAST(config%list_filterLength, config%nfilter, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
+
+            n = max(1, config%num_of_scalar2D_fields_to_read)
+            call MPI_BCAST(config%scalar2D_fill_method, n*16, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%scalar2D_fill_value, n, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
+            n = max(1, config%num_of_scalar3D_fields_to_read)
+            call MPI_BCAST(config%scalar3D_fill_method, n*16, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%scalar3D_fill_value, n, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
+            n = max(1, config%num_of_vector2D_fields_to_read)
+            call MPI_BCAST(config%vector2DX_fill_method, n*16, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%vector2DX_fill_value, n, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%vector2DY_fill_method, n*16, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%vector2DY_fill_value, n, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
+            n = max(1, config%num_of_vector3D_fields_to_read)
+            call MPI_BCAST(config%vector3DX_fill_method, n*16, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%vector3DX_fill_value, n, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%vector3DY_fill_method, n*16, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%vector3DY_fill_value, n, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%vector3DZ_fill_method, n*16, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%vector3DZ_fill_value, n, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
+        end subroutine broadcast_config
+
 end module

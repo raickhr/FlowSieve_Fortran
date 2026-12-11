@@ -58,10 +58,8 @@ contains
     ! Initialize PETSc and determine MPI rank and communicator size.
     !=======================================================================
     subroutine initPETSC()
-
-        call PetscInitialize(PETSC_NULL_CHARACTER, ierr)
-        if (ierr /= 0) error stop "PetscInitialize failed"
-
+        ! PETSc is initialized once in startMPI before application MPI work.
+        ! Only discover the PETSc communicator here.
         call MPI_Comm_rank(PETSC_COMM_WORLD, rank, ierr)
         if (ierr /= 0) error stop "MPI_Comm_rank failed"
 
@@ -1111,6 +1109,10 @@ contains
         endif
         call VecAssemblyBegin(self%y_local, ierr)
         call VecAssemblyEnd(self%y_local, ierr)
+        ! Form the normal-equation right-hand side for the preconditioned
+        ! scalar-potential solve: normal_rhs = A^T b.
+        call MatMultTranspose(self%A, self%y_local, self%normal_rhs, ierr)
+        if (ierr /= 0) error stop 'MatMultTranspose failed for RHS'
         if (config%verbose .and. rank == 0) write(*,'(A,F10.3,A)') 'PROFILE RHS assembly: ', MPI_Wtime()-t_rhs, ' s'
         deallocate(u_c,v_c)
     end subroutine set_rhs_cgrid
@@ -1183,9 +1185,9 @@ contains
     end subroutine del_mat_cgrid
 
     !=======================================================================
-    ! Solve the same rectangular least-squares system as the standalone
-    ! analytical test.  The matrix and RHS remain distributed across MPI
-    ! ranks; only the solver formulation is shared exactly with standalone.
+    ! Solve the distributed normal equations associated with the rectangular
+    ! least-squares system.  GAMG preconditions the scalar-potential operator
+    ! and avoids the unpreconditioned LSQR iteration bottleneck.
     !=======================================================================
     subroutine solve_system(self, maxIter, relTol, absTol, divTol)
         ! Solve the least-squares problem with PETSc and check the residual norm.
@@ -1220,24 +1222,21 @@ contains
 
         max_iter = int(maxIter, kind=kind(max_iter))
 
-        ! Solve A*x = b directly with LSQR.  Forming A^T*A squares the
-        ! condition number and was the source of the production/standalone
-        ! discrepancy at high resolution.
         call KSPCreate(PETSC_COMM_WORLD, ksp, ierr)
         if (ierr /= 0) error stop "KSPCreate failed"
 
-        call KSPSetOperators(ksp, self%A, self%A, ierr)
+        call KSPSetOperators(ksp, self%normalA, self%normalA, ierr)
         if (ierr /= 0) error stop "KSPSetOperators failed"
 
-        call KSPSetType(ksp, KSPLSQR, ierr)
+        call KSPSetType(ksp, KSPCG, ierr)
         if (ierr /= 0) error stop "KSPSetType failed"
 
         call KSPGetPC(ksp, pc, ierr)
         if (ierr /= 0) error stop "KSPGetPC failed"
-        call PCSetType(pc, PCNONE, ierr)
+        call PCSetType(pc, PCGAMG, ierr)
         if (ierr /= 0) error stop "PCSetType failed"
 
-        ! Start from zero, matching the standalone analytical solver.
+        ! Start from zero for the normal-equation solve.
         call VecSet(self%x_local, 0.0d0, ierr)
         if (ierr /= 0) error stop "VecSet failed"
 
@@ -1252,11 +1251,11 @@ contains
         if (ierr /= 0) error stop "KSPSetFromOptions failed"
 
         if (rank == 0) then
-            write(*,*) "Now solving the direct least-squares system"
+            write(*,*) "Now solving the GAMG-preconditioned normal equations"
         end if
 
         t_solve = MPI_Wtime()
-        call KSPSolve(ksp, self%y_local, self%x_local, ierr)
+        call KSPSolve(ksp, self%normal_rhs, self%x_local, ierr)
         if (ierr /= 0) error stop "KSPSolve failed"
 
         call VecNorm( &
@@ -1266,7 +1265,7 @@ contains
         if (rank == 0) then
             call KSPGetIterationNumber(ksp, its, ierr)
             write(*,*) "Solution vector 2-norm:", solution_norm, " iterations=", its
-            if (config%verbose) write(*,'(A,F10.3,A)') 'PROFILE LSQR solve: ', MPI_Wtime()-t_solve, ' s'
+            if (config%verbose) write(*,'(A,F10.3,A)') 'PROFILE CG/GAMG solve: ', MPI_Wtime()-t_solve, ' s'
         end if
 
         call KSPDestroy(ksp, ierr)
