@@ -159,7 +159,17 @@ the `mpiNetCDF` conda environment, the complete test workflow is:
 
 ```bash
 conda activate mpiNetCDF
-tests/analytical_vel_Helmholtz_decomp_test/production/run_test.sh
+python -m pip install -r tests/requirements.txt
+make MKMF_TEMPLATE=config/mkmf/flowsieve-macos.mk
+make test
+```
+
+The production launcher defaults to one MPI rank for a predictable fresh-clone
+test. Set `MPI_NPROCS=8` for an eight-rank run; set `NX` and `NY` to change the
+generated analytical fixture. For example:
+
+```bash
+MPI_NPROCS=8 NX=1024 NY=512 make analytical-full-sphere-test
 ```
 
 The script performs all four steps: it builds the full FlowSieve Fortran

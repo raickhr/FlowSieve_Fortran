@@ -5,7 +5,7 @@ MKMF_TEMPLATE ?= config/mkmf/flowsieve-intel.mk
 
 export MKMF LIST_PATHS CPPDEFS MKMF_TEMPLATE
 
-.PHONY: all configure clean cgrid-test analytical-full-sphere-test
+.PHONY: all configure clean test cgrid-test analytical-full-sphere-test
 
 all: configure
 	$(MAKE) -C $(MKMF_BUILD_DIR) $(TARGET)
@@ -21,6 +21,8 @@ clean:
 	      $(MKMF_BUILD_DIR)/*.o \
 	      $(MKMF_BUILD_DIR)/*.mod \
 	      $(MKMF_BUILD_DIR)/$(TARGET)
+
+test: cgrid-test analytical-full-sphere-test
 
 cgrid-test:
 	./tests/analytical_vel_Helmholtz_decomp_test/standalone/run_test.sh

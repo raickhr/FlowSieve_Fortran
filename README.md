@@ -35,6 +35,34 @@ The command creates `build/FlowSieve_Fortran/path_names` and
 and `NF_CONFIG` when they differ from the defaults in
 `config/mkmf/flowsieve-intel.mk`.
 
+## Running tests after cloning
+
+The repository contains the mkmf submodule and test launchers. After installing
+the compiler, MPI, NetCDF-Fortran, PETSc, and Python dependencies, run:
+
+```bash
+git clone --recurse-submodules https://github.com/raickhr/FlowSieve_Fortran.git
+cd FlowSieve_Fortran
+conda activate mpiNetCDF                 # or another environment with tests/requirements.txt
+make MKMF_TEMPLATE=config/mkmf/flowsieve-macos.mk
+make test
+```
+
+`make test` runs both the standalone C-grid PETSc test and the full production
+test. The production test defaults to one MPI rank so a fresh clone has a
+predictable runtime. To use eight MPI processes and a larger 1024×512 fixture:
+
+```bash
+MPI_NPROCS=8 NX=1024 NY=512 make analytical-full-sphere-test
+```
+
+The Python packages required by the test scripts are listed in
+`tests/requirements.txt` and can be installed with:
+
+```bash
+python -m pip install -r tests/requirements.txt
+```
+
 ## Repository layout
 
 - `src/` — Fortran sources and preprocessor configuration.
