@@ -117,9 +117,12 @@ FLOWSEIVE_EXE=/path/to/FlowSieve_Fortran MPI_NPROCS=8 \
   make analytical-full-sphere-test
 ```
 
-`make test` runs both tests. The standalone test compiles its small test
-program when invoked; the production test only runs the existing production
-executable.
+The production launcher automatically activates the `mpiNetCDF` environment
+for Python input generation, deactivates it while running the Fortran/MPI
+executable, and reactivates it for Python verification and plotting. Override
+the environment name with `CONDA_ENV` if needed. The standalone test compiles
+its small test program when invoked; the production test only runs the existing
+production executable.
 
 Test source and generated test data remain under `tests/`. Compiled test
 executables are isolated under `build/tests/`, while the production executable

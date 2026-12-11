@@ -223,7 +223,8 @@ make MKMF_TEMPLATE=config/mkmf/flowsieve-macos.mk
 make test
 ```
 
-On Stellar, keep the Intel/MPI modules loaded and use the Intel mkmf profile:
+On Stellar, keep the Intel/MPI modules loaded and use the Intel mkmf profile.
+Activate `mpiNetCDF` temporarily to install the Python test dependencies:
 
 ```bash
 conda activate mpiNetCDF
@@ -239,7 +240,11 @@ MPI_NPROCS=8 NX=1024 NY=512 make analytical-full-sphere-test \
      FC=mpiifx LD=mpiifx PETSC_DIR="$PETSC_DIR" NF_CONFIG="$NF_CONFIG"
 ```
 
-Use `mpiifort` in both places if that is the wrapper provided by Stellar.
+Use `mpiifort` in both places if that is the wrapper provided by Stellar. The
+production launcher manages `mpiNetCDF` itself: it activates the environment
+for Python input generation, deactivates it for the Fortran/MPI executable,
+then reactivates it for Python verification and plotting. Set `CONDA_ENV` to
+override the environment name.
 
 The production launcher defaults to one MPI rank for a predictable fresh-clone
 test. Set `MPI_NPROCS=8` for an eight-rank run; set `NX` and `NY` to change the
