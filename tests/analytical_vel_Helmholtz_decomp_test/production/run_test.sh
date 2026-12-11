@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # Run this test from any directory.  Optional overrides include NX, NY, M, N,
-# MPI_NPROCS, MPIEXEC, PYTHON, TEST_DIR, FLOWSEIVE_EXE, and CONDA_ENV.
+# MPI_NPROCS, MPIEXEC, PYTHON, TEST_DIR, FLOWSEIVE_EXE, CONDA_ENV, and
+# CONDA_INIT_SCRIPT.
 ROOT_DIR=$(cd "$(dirname "$0")/../../.." && pwd)
 TEST_DIR=${TEST_DIR:-$(cd "$(dirname "$0")" && pwd)}
 PYTHON_SCRIPT="$ROOT_DIR/tests/analytical_vel_Helmholtz_decomp_test/analytical_full_sphere_helmholtz_test.py"
@@ -10,6 +11,7 @@ MPIEXEC=${MPIEXEC:-mpirun}
 MPI_NPROCS=${MPI_NPROCS:-1}
 FLOWSEIVE_EXE=${FLOWSEIVE_EXE:-$ROOT_DIR/build/FlowSieve_Fortran/FlowSieve_Fortran}
 CONDA_ENV=${CONDA_ENV:-mpiNetCDF}
+CONDA_INIT_SCRIPT=${CONDA_INIT_SCRIPT:-$HOME/runConda.sh}
 PETSC_OPTIONS=${PETSC_OPTIONS:-''}
 NX=${NX:-256}
 NY=${NY:-128}
@@ -18,6 +20,16 @@ N=${N:-5}
 GRID_TYPE=${GRID_TYPE:-C}
 
 activate_python_environment() {
+    if [[ -f "$CONDA_INIT_SCRIPT" ]]; then
+        set +u
+        # shellcheck disable=SC1090
+        source "$CONDA_INIT_SCRIPT"
+        local init_status=$?
+        set -u
+        if [[ "$init_status" -ne 0 ]]; then
+            return "$init_status"
+        fi
+    fi
     if ! command -v conda >/dev/null 2>&1; then
         if [[ -f /opt/anaconda3/etc/profile.d/conda.sh ]]; then
             # shellcheck disable=SC1091
@@ -28,8 +40,15 @@ activate_python_environment() {
         fi
     fi
     eval "$(conda shell.bash hook)"
+    # Some Conda deactivate hooks reference optional variables without a
+    # default.  Temporarily disable nounset so those hooks remain compatible
+    # with this script's strict-mode error handling.
+    set +u
     conda activate "$CONDA_ENV"
+    local conda_status=$?
+    set -u
     PYTHON=${PYTHON:-python}
+    return "$conda_status"
 }
 
 mkdir -p "$TEST_DIR/input" "$TEST_DIR/output"
@@ -47,7 +66,13 @@ activate_python_environment
     --nx "$NX" --ny "$NY" --m "$M" --n "$N" --grid-type "$GRID_TYPE"
 
 echo "[2/4] Deactivating $CONDA_ENV and running decomposition with $MPI_NPROCS MPI processes"
+set +u
 conda deactivate
+conda_status=$?
+set -u
+if [[ "$conda_status" -ne 0 ]]; then
+    exit "$conda_status"
+fi
 (cd "$TEST_DIR" && \
     "$MPIEXEC" -n "$MPI_NPROCS" "$FLOWSEIVE_EXE" \
     $PETSC_OPTIONS \

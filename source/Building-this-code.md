@@ -244,7 +244,9 @@ Use `mpiifort` in both places if that is the wrapper provided by Stellar. The
 production launcher manages `mpiNetCDF` itself: it activates the environment
 for Python input generation, deactivates it for the Fortran/MPI executable,
 then reactivates it for Python verification and plotting. Set `CONDA_ENV` to
-override the environment name.
+override the environment name. If Conda initialization is stored in a custom
+script such as `~/runConda.sh`, the launcher sources it automatically; override
+the path with `CONDA_INIT_SCRIPT` if necessary.
 
 The production launcher defaults to one MPI rank for a predictable fresh-clone
 test. Set `MPI_NPROCS=8` for an eight-rank run; set `NX` and `NY` to change the

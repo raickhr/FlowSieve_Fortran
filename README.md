@@ -120,7 +120,9 @@ FLOWSEIVE_EXE=/path/to/FlowSieve_Fortran MPI_NPROCS=8 \
 The production launcher automatically activates the `mpiNetCDF` environment
 for Python input generation, deactivates it while running the Fortran/MPI
 executable, and reactivates it for Python verification and plotting. Override
-the environment name with `CONDA_ENV` if needed. The standalone test compiles
+the environment name with `CONDA_ENV` if needed. If Conda initialization is
+stored in a custom script such as `~/runConda.sh`, the launcher sources it
+automatically; override the path with `CONDA_INIT_SCRIPT`. The standalone test compiles
 its small test program when invoked; the production test only runs the existing
 production executable.
 
