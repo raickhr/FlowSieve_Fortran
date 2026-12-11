@@ -134,7 +134,7 @@ module fields
             call allocate_vector2D_fields(nxu, nyu)
             call allocate_phipsi2D_fields(nxu, nyu)
 
-            call allocate_vector3D_fields(nxu, nyu, nzu+1) ! extra layer because top/bottom face
+            call allocate_vector3D_fields(nxu, nyu, nzu)
             call allocate_phipsi3D_fields(nxu, nyu, nzu) !psi phi are still in cell center.
             
             call MPI_Barrier(MPI_COMM_WORLD, i_err)
@@ -199,7 +199,7 @@ module fields
             if (.not. allocated(vector3DX_fields) .AND. num_vector3D_fields > 0) then 
                 allocate(vector3DX_fields(nx, ny, nz, num_vector3D_fields), &
                     &    vector3DY_fields(nx, ny, nz, num_vector3D_fields), &
-                    &    vector3DZ_fields(nx, ny, nz + 1, num_vector3D_fields))   ! The z co-ordinate is on top and bottom face
+                    &    vector3DZ_fields(nx, ny, nz, num_vector3D_fields))
             endif
             
         end subroutine
@@ -283,7 +283,7 @@ module fields
             if (.not. allocated(OL_vector3DX_fields) .AND. num_vector3D_fields > 0) then 
                 allocate(OL_vector3DX_fields(nx, ny, nz, num_vector3D_fields, nell), &
                     &    OL_vector3DY_fields(nx, ny, nz, num_vector3D_fields, nell), &
-                    &    OL_vector3DZ_fields(nx, ny, nz+1, num_vector3D_fields, nell))  ! the velocities are on top and bottom faces
+                    &    OL_vector3DZ_fields(nx, ny, nz, num_vector3D_fields, nell))
 
                 allocate(OL_phi3D_fields(nx, ny, nz, num_vector3D_fields, nell), &
                     &    OL_psi3D_fields(nx, ny, nz, num_vector3D_fields, nell))
@@ -376,28 +376,28 @@ module fields
             ! Broadcast fields read by the master rank to every MPI rank.
             integer :: counter
             do counter = 1, num_scalar2D_fields
-                call MPI_BCAST(scalar2D_fields(:,:, counter), nxu * nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(scalar2D_fields(:,:, counter), nxu * nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
                 call MPI_Barrier(MPI_COMM_WORLD, i_err)
             end do
 
             do counter = 1, num_scalar3D_fields
-                call MPI_BCAST(scalar3D_fields(:,:,:, counter), nxu * nyu * nzu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(scalar3D_fields(:,:,:, counter), nxu * nyu * nzu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
                 call MPI_Barrier(MPI_COMM_WORLD, i_err)
             end do
     
             do counter = 1, num_vector2D_fields
-                call MPI_BCAST(vector2DX_fields(:,:, counter), nxu * nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(vector2DX_fields(:,:, counter), nxu * nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
                 call MPI_Barrier(MPI_COMM_WORLD, i_err)
-                call MPI_BCAST(vector2DY_fields(:,:, counter), nxu * nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(vector2DY_fields(:,:, counter), nxu * nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
                 call MPI_Barrier(MPI_COMM_WORLD, i_err)
             end do
     
             do counter = 1, num_vector3D_fields
-                call MPI_BCAST(vector3DX_fields(:,:,:, counter), nxu * nyu * nzu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(vector3DX_fields(:,:,:, counter), nxu * nyu * nzu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
                 call MPI_Barrier(MPI_COMM_WORLD, i_err)
-                call MPI_BCAST(vector3DY_fields(:,:,:, counter), nxu * nyu * nzu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(vector3DY_fields(:,:,:, counter), nxu * nyu * nzu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
                 call MPI_Barrier(MPI_COMM_WORLD, i_err)
-                call MPI_BCAST(vector3DZ_fields(:,:,:, counter), nxu * nyu * (nzu+1), MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(vector3DZ_fields(:,:,:, counter), nxu * nyu * nzu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
                 call MPI_Barrier(MPI_COMM_WORLD, i_err)
             end do 
             
@@ -407,25 +407,25 @@ module fields
             ! Broadcast Helmholtz potential fields to every MPI rank.
             integer :: counter
             do counter = 1, num_vector2D_fields
-                call MPI_BCAST(phi2D_fields(:,:, counter), nxu * nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
-                call MPI_BCAST(psi2D_fields(:,:, counter), nxu * nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(phi2D_fields(:,:, counter), nxu * nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(psi2D_fields(:,:, counter), nxu * nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
 
-                call MPI_BCAST(vector2DX_phi_fields(:,:, counter), nxu * nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
-                call MPI_BCAST(vector2DX_psi_fields(:,:, counter), nxu * nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(vector2DX_phi_fields(:,:, counter), nxu * nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(vector2DX_psi_fields(:,:, counter), nxu * nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
 
-                call MPI_BCAST(vector2DY_phi_fields(:,:, counter), nxu * nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
-                call MPI_BCAST(vector2DY_psi_fields(:,:, counter), nxu * nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(vector2DY_phi_fields(:,:, counter), nxu * nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(vector2DY_psi_fields(:,:, counter), nxu * nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
             end do
 
             do counter = 1, num_vector3D_fields
-                call MPI_BCAST(phi3D_fields(:,:, :, counter), nxu * nyu * nzu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
-                call MPI_BCAST(psi3D_fields(:,:, :, counter), nxu * nyu * nzu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(phi3D_fields(:,:, :, counter), nxu * nyu * nzu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(psi3D_fields(:,:, :, counter), nxu * nyu * nzu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
 
-                call MPI_BCAST(vector3DX_phi_fields(:,:, :, counter), nxu * nyu * nzu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
-                call MPI_BCAST(vector3DX_psi_fields(:,:, :, counter), nxu * nyu * nzu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(vector3DX_phi_fields(:,:, :, counter), nxu * nyu * nzu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(vector3DX_psi_fields(:,:, :, counter), nxu * nyu * nzu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
 
-                call MPI_BCAST(vector3DY_phi_fields(:,:, :, counter), nxu * nyu * nzu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
-                call MPI_BCAST(vector3DY_psi_fields(:,:, :, counter), nxu * nyu * nzu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(vector3DY_phi_fields(:,:, :, counter), nxu * nyu * nzu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
+                call MPI_BCAST(vector3DY_psi_fields(:,:, :, counter), nxu * nyu * nzu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
             end do
             
             call MPI_Barrier(MPI_COMM_WORLD, i_err)
@@ -464,8 +464,8 @@ module fields
 
                 do counter = 1, num_scalar2D_fields
                     send_buffer(:,:) = OL_scalar2D_fields(:,js:je, counter, filter_index)
-                    call MPI_GATHERV(send_buffer, send_size, MPI_REAL , &
-                        &           OL_scalar2D_fields(:,  :  , counter, filter_index), recv_size, displacements, MPI_REAL, &
+                    call MPI_GATHERV(send_buffer, send_size, MPI_DOUBLE_PRECISION , &
+                        &           OL_scalar2D_fields(:,  :  , counter, filter_index), recv_size, displacements, MPI_DOUBLE_PRECISION, &
                         &           MASTER, MPI_COMM_WORLD, i_err)
                     call MPI_Barrier(MPI_COMM_WORLD, i_err)    
                 end do
@@ -473,9 +473,9 @@ module fields
                 do counter = 1, num_scalar3D_fields
                     do zcounter = 1, nzu
                         send_buffer(:,:) = OL_scalar3D_fields(:,js:je, zcounter, counter, filter_index)
-                        call MPI_GATHERV(send_buffer, send_size, MPI_REAL , &
+                        call MPI_GATHERV(send_buffer, send_size, MPI_DOUBLE_PRECISION , &
                             &           OL_scalar3D_fields(:,  :  ,zcounter, counter, filter_index), recv_size, displacements, &
-                            &           MPI_REAL,  MASTER, MPI_COMM_WORLD, i_err)
+                            &           MPI_DOUBLE_PRECISION,  MASTER, MPI_COMM_WORLD, i_err)
                         call MPI_Barrier(MPI_COMM_WORLD, i_err)
                     end do
                     
@@ -484,14 +484,14 @@ module fields
                 
                 do counter = 1, num_vector2D_fields
                     send_buffer(:,:) = OL_vector2DX_fields(:,js:je, counter, filter_index)
-                    call MPI_GATHERV(send_buffer, send_size, MPI_REAL , &
-                            &           OL_vector2DX_fields(:,:, counter, filter_index), recv_size, displacements, MPI_REAL, &
+                    call MPI_GATHERV(send_buffer, send_size, MPI_DOUBLE_PRECISION , &
+                            &           OL_vector2DX_fields(:,:, counter, filter_index), recv_size, displacements, MPI_DOUBLE_PRECISION, &
                             &           MASTER, MPI_COMM_WORLD, i_err)
                     call MPI_Barrier(MPI_COMM_WORLD, i_err)
                     
                     send_buffer(:,:) = OL_vector2DY_fields(:,js:je, counter, filter_index)
-                    call MPI_GATHERV(send_buffer, send_size, MPI_REAL , &
-                            &           OL_vector2DY_fields(:,:, counter, filter_index), recv_size, displacements, MPI_REAL, &
+                    call MPI_GATHERV(send_buffer, send_size, MPI_DOUBLE_PRECISION , &
+                            &           OL_vector2DY_fields(:,:, counter, filter_index), recv_size, displacements, MPI_DOUBLE_PRECISION, &
                             &           MASTER, MPI_COMM_WORLD, i_err)
                     call MPI_Barrier(MPI_COMM_WORLD, i_err)
                 end do
@@ -501,29 +501,23 @@ module fields
                 do counter = 1, num_vector3D_fields
                     do zcounter = 1, nzu
                         send_buffer(:,:) = OL_vector3DX_fields(:,js:je, zcounter, counter, filter_index)
-                        call MPI_GATHERV(send_buffer, send_size, MPI_REAL , &
+                        call MPI_GATHERV(send_buffer, send_size, MPI_DOUBLE_PRECISION , &
                             &           OL_vector3DX_fields(:,:,zcounter, counter, filter_index), recv_size, displacements, & 
-                            &           MPI_REAL, MASTER, MPI_COMM_WORLD, i_err)
+                            &           MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, i_err)
                         call MPI_Barrier(MPI_COMM_WORLD, i_err)
 
                         send_buffer(:,:) = OL_vector3DY_fields(:,js:je, zcounter, counter, filter_index)
-                        call MPI_GATHERV(send_buffer, send_size, MPI_REAL , &
+                        call MPI_GATHERV(send_buffer, send_size, MPI_DOUBLE_PRECISION , &
                             &           OL_vector3DY_fields(:,:,zcounter, counter, filter_index), recv_size, displacements, &
-                            &           MPI_REAL, MASTER, MPI_COMM_WORLD, i_err)
+                            &           MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, i_err)
                         call MPI_Barrier(MPI_COMM_WORLD, i_err)
 
                         send_buffer(:,:) = OL_vector3DZ_fields(:,js:je, zcounter, counter, filter_index)
-                        call MPI_GATHERV(send_buffer, send_size, MPI_REAL , &
+                        call MPI_GATHERV(send_buffer, send_size, MPI_DOUBLE_PRECISION , &
                             &           OL_vector3DZ_fields(:,:,zcounter, counter, filter_index), recv_size, displacements, &
-                            &           MPI_REAL, MASTER, MPI_COMM_WORLD, i_err)
+                            &           MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, i_err)
                         call MPI_Barrier(MPI_COMM_WORLD, i_err)
                     end do
-                    !extra for top layer because wvel is in top/bottom faces
-                    send_buffer(:,:) = OL_vector3DZ_fields(:,js:je, nzu+1, counter, filter_index)
-                    call MPI_GATHERV(send_buffer, send_size, MPI_REAL , &
-                        &           OL_vector3DZ_fields(:,:,nzu+1, counter, filter_index), recv_size, displacements, &
-                        &           MPI_REAL, MASTER, MPI_COMM_WORLD, i_err)
-                    call MPI_Barrier(MPI_COMM_WORLD, i_err)
                 end do 
 
             end do
@@ -568,8 +562,8 @@ module fields
 
                 do counter = 1, num_scalar2D_fields
                     send_buffer(:,:) = OL_scalar2D_fields(:,js:je, counter, filter_index)
-                    call MPI_GATHERV(send_buffer, send_size, MPI_REAL , &
-                        &           OL_scalar2D_fields(:,  :  , counter, filter_index), recv_size, displacements, MPI_REAL, &
+                    call MPI_GATHERV(send_buffer, send_size, MPI_DOUBLE_PRECISION , &
+                        &           OL_scalar2D_fields(:,  :  , counter, filter_index), recv_size, displacements, MPI_DOUBLE_PRECISION, &
                         &           MASTER, MPI_COMM_WORLD, i_err)
                     call MPI_Barrier(MPI_COMM_WORLD, i_err)
                 end do
@@ -577,9 +571,9 @@ module fields
                 do counter = 1, num_scalar3D_fields
                     do zcounter = 1, nzu
                         send_buffer(:,:) = OL_scalar3D_fields(:,js:je, zcounter, counter, filter_index)
-                        call MPI_GATHERV(send_buffer, send_size, MPI_REAL , &
+                        call MPI_GATHERV(send_buffer, send_size, MPI_DOUBLE_PRECISION , &
                             &           OL_scalar3D_fields(:,  :  ,zcounter, counter, filter_index), recv_size, displacements, &
-                            &           MPI_REAL, MASTER, MPI_COMM_WORLD, i_err)
+                            &           MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, i_err)
                         call MPI_Barrier(MPI_COMM_WORLD, i_err)
                     end do
                     
@@ -587,13 +581,13 @@ module fields
                 
                 do counter = 1, num_vector2D_fields
                     send_buffer(:,:) = OL_phi2D_fields(:,js:je, counter, filter_index)
-                    call MPI_GATHERV(send_buffer, send_size, MPI_REAL , &
-                            &           OL_phi2D_fields(:,:, counter, filter_index), recv_size, displacements, MPI_REAL, &
+                    call MPI_GATHERV(send_buffer, send_size, MPI_DOUBLE_PRECISION , &
+                            &           OL_phi2D_fields(:,:, counter, filter_index), recv_size, displacements, MPI_DOUBLE_PRECISION, &
                             &           MASTER, MPI_COMM_WORLD, i_err)
                     
                     send_buffer(:,:) = OL_psi2D_fields(:,js:je, counter, filter_index)
-                    call MPI_GATHERV(send_buffer, send_size, MPI_REAL , &
-                            &           OL_psi2D_fields(:,:, counter, filter_index), recv_size, displacements, MPI_REAL, &
+                    call MPI_GATHERV(send_buffer, send_size, MPI_DOUBLE_PRECISION , &
+                            &           OL_psi2D_fields(:,:, counter, filter_index), recv_size, displacements, MPI_DOUBLE_PRECISION, &
                             &           MASTER, MPI_COMM_WORLD, i_err)
                 end do
 
@@ -602,26 +596,20 @@ module fields
                 do counter = 1, num_vector3D_fields
                     do zcounter = 1, nzu
                         send_buffer(:,:) = OL_phi3D_fields(:,js:je, zcounter, counter, filter_index)
-                        call MPI_GATHERV(send_buffer, send_size, MPI_REAL , &
+                        call MPI_GATHERV(send_buffer, send_size, MPI_DOUBLE_PRECISION , &
                         &           OL_phi3D_fields(:,:, zcounter, counter, filter_index), recv_size, displacements, &
-                        &           MPI_REAL, MASTER, MPI_COMM_WORLD, i_err)
+                        &           MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, i_err)
                         
                         send_buffer(:,:) = OL_psi3D_fields(:,js:je, zcounter, counter, filter_index)
-                        call MPI_GATHERV(send_buffer, send_size, MPI_REAL , &
+                        call MPI_GATHERV(send_buffer, send_size, MPI_DOUBLE_PRECISION , &
                         &           OL_psi3D_fields(:,:, zcounter, counter, filter_index), recv_size, displacements, &
-                        &           MPI_REAL, MASTER, MPI_COMM_WORLD, i_err)
+                        &           MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, i_err)
 
                         send_buffer(:,:) = OL_vector3DZ_fields(:,js:je, zcounter, counter, filter_index)
-                        call MPI_GATHERV(send_buffer, send_size, MPI_REAL , &
+                        call MPI_GATHERV(send_buffer, send_size, MPI_DOUBLE_PRECISION , &
                         &           OL_vector3DZ_fields(:,:,zcounter, counter, filter_index), recv_size, displacements, &
-                        &           MPI_REAL, MASTER, MPI_COMM_WORLD, i_err)
+                        &           MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, i_err)
                     end do
-                    ! additional layer because they are in top/bottom faces/edges
-                    send_buffer(:,:) = OL_vector3DZ_fields(:,js:je, nzu+1, counter, filter_index)
-                    call MPI_GATHERV(send_buffer, send_size, MPI_REAL , &
-                    &           OL_vector3DZ_fields(:,:,nzu+1, counter, filter_index), recv_size, displacements, &
-                    &           MPI_REAL, MASTER, MPI_COMM_WORLD, i_err)
-                    call MPI_Barrier(MPI_COMM_WORLD, i_err)
                 end do 
 
             end do
@@ -760,31 +748,31 @@ module fields
                                                     //"_"//trim(adjustl(vector2DY_fields_info(field_count)%varname))
 
 
-                    vector2DX_phi_fields_info(field_count)%varname = "phi_"&
+                    vector2DX_phi_fields_info(field_count)%varname = "curlFree_"&
                                                     //trim(adjustl(vector2DX_fields_info(field_count)%varname)) 
 
                     vector2DX_phi_fields_info(field_count)%units = trim(adjustl(vector2DX_fields_info(field_count)%units)) 
 
-                    vector2DX_phi_fields_info(field_count)%long_name = "poloidal component of "//&
+                    vector2DX_phi_fields_info(field_count)%long_name = "curl-free component of "//&
                                                     trim(adjustl(vector2DX_fields_info(field_count)%long_name)) 
 
-                    vector2DX_psi_fields_info(field_count)%varname = "psi_"//&
+                    vector2DX_psi_fields_info(field_count)%varname = "divFree_"//&
                                                     trim(adjustl(vector2DX_fields_info(field_count)%varname)) 
 
                     vector2DX_psi_fields_info(field_count)%units = trim(adjustl(vector2DX_fields_info(field_count)%units)) 
-                    vector2DX_psi_fields_info(field_count)%long_name = "toroidal component of "//&
+                    vector2DX_psi_fields_info(field_count)%long_name = "divergence-free component of "//&
                                                     trim(adjustl(vector2DX_fields_info(field_count)%long_name)) 
 
-                    vector2DY_phi_fields_info(field_count)%varname = "phi_"//&
+                    vector2DY_phi_fields_info(field_count)%varname = "curlFree_"//&
                                                     trim(adjustl(vector2DY_fields_info(field_count)%varname)) 
                     vector2DY_phi_fields_info(field_count)%units = trim(adjustl(vector2DY_fields_info(field_count)%units)) 
-                    vector2DY_phi_fields_info(field_count)%long_name = "poloidal component of "//&
+                    vector2DY_phi_fields_info(field_count)%long_name = "curl-free component of "//&
                                                     trim(adjustl(vector2DY_fields_info(field_count)%long_name)) 
 
-                    vector2DY_psi_fields_info(field_count)%varname = "psi_"//&
+                    vector2DY_psi_fields_info(field_count)%varname = "divFree_"//&
                                                     trim(adjustl(vector2DY_fields_info(field_count)%varname)) 
                     vector2DY_psi_fields_info(field_count)%units = trim(adjustl(vector2DY_fields_info(field_count)%units)) 
-                    vector2DY_psi_fields_info(field_count)%long_name = "toroidal component of "//&
+                    vector2DY_psi_fields_info(field_count)%long_name = "divergence-free component of "//&
                                                     trim(adjustl(vector2DY_fields_info(field_count)%long_name)) 
                 end if
             end do
@@ -811,28 +799,28 @@ module fields
                                                     //"_"//trim(adjustl(vector3DY_fields_info(field_count)%varname))
 
 
-                    vector3DX_phi_fields_info(field_count)%varname = "phi_"//&
+                    vector3DX_phi_fields_info(field_count)%varname = "curlFree_"//&
                                                     trim(adjustl(vector3DX_fields_info(field_count)%varname)) 
                     vector3DX_phi_fields_info(field_count)%units = trim(adjustl(vector3DX_fields_info(field_count)%units)) 
-                    vector3DX_phi_fields_info(field_count)%long_name = "poloidal component of "//&
+                    vector3DX_phi_fields_info(field_count)%long_name = "curl-free component of "//&
                                                     trim(adjustl(vector3DX_fields_info(field_count)%long_name)) 
 
-                    vector3DX_psi_fields_info(field_count)%varname = "psi_"//&
+                    vector3DX_psi_fields_info(field_count)%varname = "divFree_"//&
                                                     trim(adjustl(vector3DX_fields_info(field_count)%varname)) 
                     vector3DX_psi_fields_info(field_count)%units = trim(adjustl(vector3DX_fields_info(field_count)%units)) 
-                    vector3DX_psi_fields_info(field_count)%long_name = "toroidal component of "//&
+                    vector3DX_psi_fields_info(field_count)%long_name = "divergence-free component of "//&
                                                     trim(adjustl(vector3DX_fields_info(field_count)%long_name)) 
 
-                    vector3DY_phi_fields_info(field_count)%varname = "phi_"//&
+                    vector3DY_phi_fields_info(field_count)%varname = "curlFree_"//&
                                                     trim(adjustl(vector3DY_fields_info(field_count)%varname)) 
                     vector3DY_phi_fields_info(field_count)%units = trim(adjustl(vector3DY_fields_info(field_count)%units)) 
-                    vector3DY_phi_fields_info(field_count)%long_name = "poloidal component of "//&
+                    vector3DY_phi_fields_info(field_count)%long_name = "curl-free component of "//&
                                                     trim(adjustl(vector3DY_fields_info(field_count)%long_name)) 
 
-                    vector3DY_psi_fields_info(field_count)%varname = "psi_"//&
+                    vector3DY_psi_fields_info(field_count)%varname = "divFree_"//&
                                                     trim(adjustl(vector3DY_fields_info(field_count)%varname)) 
                     vector3DY_psi_fields_info(field_count)%units = trim(adjustl(vector3DY_fields_info(field_count)%units)) 
-                    vector3DY_psi_fields_info(field_count)%long_name = "toroidal component of "//&
+                    vector3DY_psi_fields_info(field_count)%long_name = "divergence-free component of "//&
                                                     trim(adjustl(vector3DY_fields_info(field_count)%long_name)) 
                 end if
             end do

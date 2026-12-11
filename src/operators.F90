@@ -1,6 +1,8 @@
 ! Finite-volume and finite-difference differential operators on the grid.
 module operators
     use kinds
+    use constants
+    use configurationMod
     implicit none
 
     contains
@@ -360,9 +362,63 @@ module operators
         deallocate(gradX_uvel, gradY_uvel, gradX_vvel, gradY_vvel, stat=ierr)
     end subroutine
 
-    subroutine calcHozDivVertCurlFD(uvel, vvel, dx, dy, horzDiv, vertCurl)
-        ! Compute divergence and curl with finite differences.
-        real(kind=real_kind), intent(in), dimension(:,:) :: uvel, vvel, dx, dy
+    subroutine calcCGridDivCurl(uvel, vvel, lon, lat, horzDiv, vertCurl)
+        ! Compute conservative divergence and circulation curl on a spherical
+        ! Arakawa C grid.  uvel is (nx-1,ny), vvel is (nx,ny-1).  Divergence
+        ! is returned at interior rho cells and curl at psi corners.
+        real(kind=real_kind), intent(in) :: uvel(:,:), vvel(:,:), lon(:), lat(:)
+        real(kind=real_kind), allocatable, intent(out) :: horzDiv(:,:), vertCurl(:,:)
+        integer :: nx, ny, i, j
+        real(kind=real_kind) :: dlon, dlat, latSouth, latNorth, area
+        real(kind=real_kind) :: dyCell, dxSouth, dxNorth, dyV
+        real(kind=real_kind) :: dxSouthCurl, dxNorthCurl
+
+        nx = size(lon)
+        ny = size(lat)
+        if (size(uvel,1) /= nx-1 .or. size(uvel,2) /= ny .or. &
+            size(vvel,1) /= nx .or. size(vvel,2) /= ny-1) then
+            error stop 'calcCGridDivCurl: inconsistent C-grid dimensions'
+        endif
+
+        dlon = lon(2)-lon(1)
+        dlat = lat(2)-lat(1)
+        allocate(horzDiv(nx-2,ny-2), vertCurl(nx-1,ny-1))
+
+        ! rho-cell flux divergence: total face flux divided by exact
+        ! spherical cell area.
+        do j=2,ny-1
+            latSouth = 0.5_real_kind*(lat(j-1)+lat(j))
+            latNorth = 0.5_real_kind*(lat(j)+lat(j+1))
+            dyCell = real(radius,real_kind)*(latNorth-latSouth)
+            dxSouth = real(radius,real_kind)*cos(latSouth)*dlon
+            dxNorth = real(radius,real_kind)*cos(latNorth)*dlon
+            area = real(radius,real_kind)**2 * dlon * (sin(latNorth)-sin(latSouth))
+            do i=2,nx-1
+                horzDiv(i-1,j-1) = ((uvel(i,j)-uvel(i-1,j))*dyCell + &
+                    vvel(i,j)*dxNorth - vvel(i,j-1)*dxSouth) / area
+            enddo
+        enddo
+
+        ! psi-corner circulation curl divided by the exact dual-cell area.
+        do j=1,ny-1
+            dyV = real(radius,real_kind)*(lat(j+1)-lat(j))
+            do i=1,nx-1
+                dxSouthCurl = real(radius,real_kind)*cos(lat(j))*dlon
+                dxNorthCurl = real(radius,real_kind)*cos(lat(j+1))*dlon
+                area = real(radius,real_kind)**2 * dlon * (sin(lat(j+1))-sin(lat(j)))
+                vertCurl(i,j) = ((vvel(i+1,j)-vvel(i,j))*dyV + &
+                    uvel(i,j)*dxSouthCurl - uvel(i,j+1)*dxNorthCurl) / area
+            enddo
+        enddo
+    end subroutine
+
+    subroutine calcHozDivVertCurlFD(uvel, vvel, dx, dy, lat, horzDiv, vertCurl)
+        ! Compute spherical divergence and relative vertical curl with finite differences.
+        !
+        ! uvel and vvel are eastward and northward components, while dx and dy
+        ! are physical distances.  The latitude-dependent connection terms are
+        ! therefore -v*tan(lat)/R in divergence and +u*tan(lat)/R in curl.
+        real(kind=real_kind), intent(in), dimension(:,:) :: uvel, vvel, dx, dy, lat
         real(kind=real_kind), intent(out), dimension(:,:) :: horzDiv, vertCurl
 
         real(kind=real_kind), allocatable, dimension(:,:) :: gradX_uvel, gradY_uvel, gradX_vvel, gradY_vvel
@@ -377,8 +433,9 @@ module operators
 
         if (.NOT. all(shape(vvel) .EQ. shapeArr) .OR. &
             .NOT. all(shape(dx) .EQ. shapeArr) .OR. &
-            .NOT. all(shape(dy) .EQ.shapeArr)) then
-                print *, shapeArr, shape(vvel), shape(dx), shape(dy)
+            .NOT. all(shape(dy) .EQ.shapeArr) .OR. &
+            .NOT. all(shape(lat) .EQ.shapeArr)) then
+                print *, shapeArr, shape(vvel), shape(dx), shape(dy), shape(lat)
                 stop "calcHozDivVertCurl:: shape of array inconsistent"
         endif
 
@@ -388,8 +445,8 @@ module operators
         call calcGradFD(uvel, dx, dy, gradX_uvel, gradY_uvel)
         call calcGradFD(vvel, dx, dy, gradX_vvel, gradY_vvel)
 
-        horzDiv = gradX_uvel + gradY_vvel
-        vertCurl = gradX_vvel - gradY_uvel
+        horzDiv = gradX_uvel + gradY_vvel - vvel * tan(lat) / radius
+        vertCurl = gradX_vvel - gradY_uvel + uvel * tan(lat) / radius
         
         deallocate(gradX_uvel, gradY_uvel, gradX_vvel, gradY_vvel, stat=ierr)
     end subroutine
@@ -421,36 +478,101 @@ module operators
         torVvel = -gradX_psi
     end subroutine
 
-    subroutine getPolTorVelFD(psi, phi, centerDX, centerDy, polUvel, torUvel, polVvel, torVvel)
+    subroutine getPolTorVelFD(psi, phi, centerDX, centerDy, lat, targetU, targetV, polUvel, torUvel, polVvel, torVvel)
         ! Recover poloidal and toroidal velocities with finite differences.
-        real(kind=real_kind), intent(in), dimension(:,:) :: psi, phi, centerDX, centerDy
+        real(kind=real_kind), intent(in), dimension(:,:) :: psi, phi, centerDX, centerDy, lat, targetU, targetV
         real(kind=real_kind), intent(out), dimension(:,:) :: polUvel, torUvel, polVvel, torVvel
 
-        real(kind=real_kind), allocatable, dimension(:,:) :: gradX_psi, gradY_psi, gradX_phi, gradY_phi
-
-        integer :: arrShape(2), nx, ny
+        real(kind=real_kind), allocatable, dimension(:,:) :: cpol_u, ctor_u, cpol_v, ctor_v
+        integer :: arrShape(2), nx, ny, i, j
+        real(kind=real_kind) :: dx_face, dy_face, dlon, dlat, cosp
 
         arrShape = shape(psi)
         nx = arrShape(1)
         ny = arrShape(2)
 
-        allocate(gradX_phi(nx, ny), gradY_phi(nx, ny), gradX_psi(nx, ny), gradY_psi(nx, ny))
+        if (trim(adjustl(config%grid_type)) == 'C') then
+            ! Use exactly the metrics used when assembling the standalone
+            ! C-grid face equations.  The A-grid center metrics are only
+            ! appropriate for the interpolation path.
+            dlon = 2.0_real_kind*acos(-1.0_real_kind) / real(nx,real_kind)
+            dlat = sum(lat(1,2:ny)-lat(1,1:ny-1)) / real(max(1,ny-1),real_kind)
+        endif
 
-        !call calcGradFV(psi, dxBottom, dxTop, dyLeft, dyRight, cellArea, gradX_psi, gradY_psi)
+        ! Potentials are solved on the staggered C grid.  Reconstruct face
+        ! velocities first, then average them back to the original A-grid
+        ! locations for production output and filtering.
+        allocate(cpol_u(nx-1,ny), ctor_u(nx-1,ny), cpol_v(nx,ny-1), ctor_v(nx,ny-1))
+        cpol_u = 0.0_real_kind; ctor_u = 0.0_real_kind
+        cpol_v = 0.0_real_kind; ctor_v = 0.0_real_kind
+        do j=1,ny
+            do i=1,nx-1
+                if (trim(adjustl(config%grid_type)) == 'C') then
+                    dx_face = real(radius,real_kind)*cos(lat(i,j))*dlon
+                else
+                    dx_face = 0.5_real_kind*(centerDX(i,j)+centerDX(i+1,j))
+                endif
+                cpol_u(i,j) = -(phi(i+1,j)-phi(i,j))/dx_face
+                if (j > 1 .and. j < ny) then
+                    if (trim(adjustl(config%grid_type)) == 'C') then
+                        dy_face = real(radius,real_kind)*dlat
+                    else
+                        dy_face = 0.5_real_kind*(centerDy(i,j-1)+centerDy(i,j))
+                    endif
+                    ctor_u(i,j) = (psi(i,j)-psi(i,j-1))/dy_face
+                endif
+            end do
+        end do
+        do j=1,ny-1
+            do i=1,nx
+                if (trim(adjustl(config%grid_type)) == 'C') then
+                    dy_face = real(radius,real_kind)*dlat
+                else
+                    dy_face = 0.5_real_kind*(centerDy(i,j)+centerDy(i,j+1))
+                endif
+                cpol_v(i,j) = -(phi(i,j+1)-phi(i,j))/dy_face
+                if (i > 1 .and. i < nx) then
+                    if (trim(adjustl(config%grid_type)) == 'C') then
+                        ! Match the standalone C-grid reconstruction: v is
+                        ! located at the latitude halfway between rho rows.
+                        cosp = cos(0.5_real_kind*(lat(i,j)+lat(i,j+1)))
+                        dx_face = real(radius,real_kind)*cosp*dlon
+                    else
+                        dx_face = 0.5_real_kind*(centerDX(i-1,j)+centerDX(i,j))
+                    endif
+                    ctor_v(i,j) = -(psi(i,j)-psi(i-1,j))/dx_face
+                endif
+            end do
+        end do
+        do j=1,ny
+            polUvel(1,j) = cpol_u(1,j); torUvel(1,j) = ctor_u(1,j)
+            polUvel(nx,j) = cpol_u(nx-1,j); torUvel(nx,j) = ctor_u(nx-1,j)
+            do i=2,nx-1
+                polUvel(i,j) = 0.5_real_kind*(cpol_u(i-1,j)+cpol_u(i,j))
+                torUvel(i,j) = 0.5_real_kind*(ctor_u(i-1,j)+ctor_u(i,j))
+            end do
+        end do
+        do i=1,nx
+            polVvel(i,1) = cpol_v(i,1); torVvel(i,1) = ctor_v(i,1)
+            polVvel(i,ny) = cpol_v(i,ny-1); torVvel(i,ny) = ctor_v(i,ny-1)
+            do j=2,ny-1
+                polVvel(i,j) = 0.5_real_kind*(cpol_v(i,j-1)+cpol_v(i,j))
+                torVvel(i,j) = 0.5_real_kind*(ctor_v(i,j-1)+ctor_v(i,j))
+            end do
+        end do
+        if (trim(adjustl(config%grid_type)) == 'C') then
+            ! Preserve native C-grid placement for C-grid input/output.
+            polUvel = 0.0_real_kind; torUvel = 0.0_real_kind
+            polVvel = 0.0_real_kind; torVvel = 0.0_real_kind
+            polUvel(1:nx-1,:) = cpol_u; torUvel(1:nx-1,:) = ctor_u
+            polVvel(:,1:ny-1) = cpol_v; torVvel(:,1:ny-1) = ctor_v
 
-        call calcGradFD(psi, centerDx, centerDy, gradX_psi, gradY_psi)
-        
-        !call calcGradFV(phi, dxBottom, dxTop, dyLeft, dyRight, cellArea, gradX_phi, gradY_phi)
-
-        call calcGradFD(phi, centerDx, centerDy, gradX_phi, gradY_phi)
-
-        polUvel = -gradX_phi
-        polVvel = -gradY_phi
-
-        torUvel = gradY_psi
-        torVvel = -gradX_psi
-
-        deallocate(gradX_psi, gradY_psi, gradX_phi, gradY_phi)
+            ! The standalone formulation leaves the unconstrained outer
+            ! face rows untouched.  They are not part of the LSQR system and
+            ! must not be filled with a residual, since that creates a large
+            ! non-Helmholtz boundary component in production output.
+        endif
+        deallocate(cpol_u, ctor_u, cpol_v, ctor_v)
     end subroutine
 
 

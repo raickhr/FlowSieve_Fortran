@@ -1,10 +1,11 @@
 MKMF_BUILD_DIR ?= build/FlowSieve_Fortran
 TARGET ?= FlowSieve_Fortran
-CPPDEFS ?= -DGAUSSLANDSMOOTH
+CPPDEFS ?=
+MKMF_TEMPLATE ?= config/mkmf/flowsieve-intel.mk
 
-export MKMF LIST_PATHS CPPDEFS
+export MKMF LIST_PATHS CPPDEFS MKMF_TEMPLATE
 
-.PHONY: all configure clean
+.PHONY: all configure clean cgrid-test analytical-full-sphere-test
 
 all: configure
 	$(MAKE) -C $(MKMF_BUILD_DIR) $(TARGET)
@@ -20,3 +21,9 @@ clean:
 	      $(MKMF_BUILD_DIR)/*.o \
 	      $(MKMF_BUILD_DIR)/*.mod \
 	      $(MKMF_BUILD_DIR)/$(TARGET)
+
+cgrid-test:
+	./tests/analytical_vel_Helmholtz_decomp_test/standalone/run_test.sh
+
+analytical-full-sphere-test:
+	./tests/analytical_vel_Helmholtz_decomp_test/production/run_test.sh

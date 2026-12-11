@@ -26,7 +26,7 @@ module filterparallel
             if (taskid == MASTER) call set_arr_filterlength(config%list_filterLength)
             call MPI_Barrier(MPI_COMM_WORLD, i_err)
 
-            call MPI_BCAST(arr_filterlengths, num_filterlengths, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
+            call MPI_BCAST(arr_filterlengths, num_filterlengths, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
     
             call MPI_Barrier(MPI_COMM_WORLD, i_err)
         end subroutine
@@ -76,7 +76,9 @@ module filterparallel
 
         subroutine deallocate_filtervars()
             ! Release filter-length and work-distribution arrays.
-            deallocate(arr_filterlengths)
+            if (allocated(arr_filterlengths)) deallocate(arr_filterlengths)
+            if (allocated(arr_numcols_inallprocs)) deallocate(arr_numcols_inallprocs)
+            if (allocated(arr_startcolindex_inallprocs)) deallocate(arr_startcolindex_inallprocs)
         end subroutine
 
 
@@ -134,7 +136,7 @@ module filterparallel
                       nzu * num_scalar3D_fields + &
                       2 * num_vector2D_fields   + & !psi phi ! do not filter vec_2D_phi and vec_2D_psi
                       2 * nzu * num_vector3D_fields  + &! psi phi for 2d fields only vertical is directly filtered
-                      1 * (nzu+1) * num_vector3D_fields  !There is one additional layer for vertical vel
+                      1 * nzu * num_vector3D_fields
                      
                       
             
@@ -358,12 +360,6 @@ module filterparallel
                                              depth_counter, counter)
                     varcounter = varcounter + 1
                 end do
-                ! additional layer because they are in face
-                unfiltvars(:,:, varcounter) = &
-                        &   vector3DZ_fields(west_cornerindex:east_cornerindex, &
-                                             south_cornerindex:north_cornerindex, &
-                                             nzu+1, counter)
-                varcounter = varcounter + 1
             end do
         end subroutine
 
@@ -404,9 +400,6 @@ module filterparallel
                     OL_vector3DZ_fields(i_index, j_index, depth_index, counter, filter_index) = filteredFields(varcounter)
                     varcounter = varcounter + 1
                 end do
-                ! additional layer because they are in face
-                OL_vector3DZ_fields(i_index, j_index, nzu+1, counter, filter_index) = filteredFields(varcounter)
-                varcounter = varcounter + 1  
             end do
         end subroutine
 
@@ -479,9 +472,6 @@ module filterparallel
                     varcounter = varcounter + 1
 
                 end do
-                ! additional layer because they are in face
-                OL_vector3DZ_fields(i_index, j_index, nzu+1, counter, filter_index) = filteredFields(varcounter)
-                varcounter = varcounter + 1
             end do
         end subroutine
 
@@ -502,53 +492,53 @@ module filterparallel
             real(kind=real_kind), intent(out) :: kernelVal(east_west_BoxSize, north_south_BoxSize)
 
             real(kind=real_kind), allocatable, dimension(:,:) :: &
-                                &   arr_UAREA, arr_ULAT, &
-                                &   arr_ULONG, great_circ_dist, &
+                                &   window_cell_area, window_lat, &
+                                &   window_lon, great_circ_dist, &
                                 &   pointfive, Ell_filter_by2
 
             real(kind=real_kind) :: center_long, center_lat 
                                     
 
-            center_long = ULONG(i_index, j_index)
-            center_lat = ULAT(i_index, j_index)
+            center_long = grid_lon(i_index, j_index)
+            center_lat = grid_lat(i_index, j_index)
 
-            allocate(arr_UAREA(east_west_BoxSize, north_south_BoxSize), &
-                &   arr_ULAT(east_west_BoxSize, north_south_BoxSize), &
-                &   arr_ULONG(east_west_BoxSize, north_south_BoxSize), &
+            allocate(window_cell_area(east_west_BoxSize, north_south_BoxSize), &
+                &   window_lat(east_west_BoxSize, north_south_BoxSize), &
+                &   window_lon(east_west_BoxSize, north_south_BoxSize), &
                 &   great_circ_dist(east_west_BoxSize, north_south_BoxSize), &
                 &   pointfive(east_west_BoxSize, north_south_BoxSize), &
                 &   Ell_filter_by2(east_west_BoxSize, north_south_BoxSize))
 
 
-            arr_UAREA(:,:) = UAREA(west_cornerindex: east_cornerindex, south_cornerindex:north_cornerindex)
-            arr_ULONG(:,:) = ULONG(west_cornerindex: east_cornerindex, south_cornerindex:north_cornerindex)
-            arr_ULAT(:,:) = ULAT(west_cornerindex: east_cornerindex, south_cornerindex:north_cornerindex) 
+            window_cell_area(:,:) = grid_cell_area(west_cornerindex: east_cornerindex, south_cornerindex:north_cornerindex)
+            window_lon(:,:) = grid_lon(west_cornerindex: east_cornerindex, south_cornerindex:north_cornerindex)
+            window_lat(:,:) = grid_lat(west_cornerindex: east_cornerindex, south_cornerindex:north_cornerindex) 
 
             
             call calc_greatCircDist(center_long, center_lat, east_west_BoxSize, north_south_BoxSize, &
-                                arr_ULONG, arr_ULAT, great_circ_dist)
+                                window_lon, window_lat, great_circ_dist)
 
             great_circ_dist = great_circ_dist * 1d-3 ! turn into kilometers
             Ell_Filter_by2(:,:) =  filterlengthInKM/2 
             pointfive(:,:) = 0.5
 
-            kernelVal = (pointfive-0.5*tanh((great_circ_dist-Ell_Filter_by2)/10.0)) * arr_UAREA
+            kernelVal = (pointfive-0.5*tanh((great_circ_dist-Ell_Filter_by2)/10.0)) * window_cell_area
             where (great_circ_dist > (1.1 *Ell_filter_by2)) ! tolerance 10%
                 kernelVal = 0
             end where
             kernelVal = kernelVal/sum(kernelVal)
             !if (taskid .EQ. 0) print *, sum(kernelVal)
-            deallocate(arr_UAREA, arr_ULAT, &
-            &   arr_ULONG, great_circ_dist, &
+            deallocate(window_cell_area, window_lat, &
+            &   window_lon, great_circ_dist, &
             &   pointfive, Ell_filter_by2)
         
         end subroutine
 
-        subroutine calc_greatCircDist(center_long, center_lat, xshape, yshape, arr_ULONG, arr_ULAT, distance, debugflag)
+        subroutine calc_greatCircDist(center_long, center_lat, xshape, yshape, window_lon, window_lat, distance, debugflag)
             ! Calculate great-circle distance from one center to a grid patch.
             real(kind=real_kind), intent(in):: center_lat, center_long
             integer(kind=int_kind), intent(in) :: xshape, yshape
-            real(kind=real_kind), intent(in) :: arr_ULONG( xshape, yshape), arr_ULAT( xshape, yshape)
+            real(kind=real_kind), intent(in) :: window_lon( xshape, yshape), window_lat( xshape, yshape)
             real(kind=real_kind), intent(out):: distance( xshape, yshape)
             
             real(kind=real_kind), allocatable:: dlambda(:,:), &
@@ -567,9 +557,9 @@ module filterparallel
                      numerator( xshape, yshape), &
                      denominator( xshape, yshape))
 
-            dlambda(:,:) = arr_ULONG(:,:) - center_long
+            dlambda(:,:) = window_lon(:,:) - center_long
             phi1(:,:) = center_lat
-            phi2(:,:) = arr_ULAT(:,:)
+            phi2(:,:) = window_lat(:,:)
 
             numerator = ( cos(phi2)*sin(dlambda) )**2 + (cos(phi1)*sin(phi2) -sin(phi1)*cos(phi2)*cos(dlambda))**2
             numerator = sqrt(numerator)
@@ -597,8 +587,8 @@ module filterparallel
 
             integer :: half_east_west_BoxSize, half_north_south_BoxSize  
 
-            half_east_west_BoxSize = (0.6 * filterlengthInKM* 1d3 / DXU(nxu/2, j_index))+5   !.6 and 5 for tolerance
-            half_north_south_BoxSize = (0.6 * filterlengthInKM* 1d3 / DYU(nxu/2, j_index))+5   !.6 and 5 for tolerance
+            half_east_west_BoxSize = (0.6 * filterlengthInKM* 1d3 / grid_dx(nxu/2, j_index))+5   !.6 and 5 for tolerance
+            half_north_south_BoxSize = (0.6 * filterlengthInKM* 1d3 / grid_dy(nxu/2, j_index))+5   !.6 and 5 for tolerance
 
             west_cornerindex = i_index - half_east_west_BoxSize
             east_cornerindex = i_index + half_east_west_BoxSize

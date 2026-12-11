@@ -1,0 +1,84 @@
+&input
+! FlowSieve Fortran runtime configuration.  Horizontal, vertical, and time
+! sizes are intentionally absent: they are read from the first input NetCDF.
+! Every listed file is processed for every time record, and every listed 3-D
+! field is processed for every vertical level.
+InputPath = './input'                 ! Directory containing the input NetCDF files.
+grid_type = 'auto'                    ! Grid staggering: auto, A, or C.
+domain_type = 'regional'              ! Domain topology: regional or global.
+coordinate_units = 'degrees'          ! Units of longitude/latitude: degrees or radians.
+longitude_name = 'longitude'          ! Longitude coordinate variable for the scalar/A grid.
+latitude_name = 'latitude'             ! Latitude coordinate variable for the scalar/A grid.
+longitude_u_name = 'longitude_u'      ! Longitude coordinate name for the u component on a C grid.
+latitude_u_name = 'latitude_u'        ! Latitude coordinate name for the u component on a C grid.
+longitude_v_name = 'longitude_v'      ! Longitude coordinate name for the v component on a C grid.
+latitude_v_name = 'latitude_v'        ! Latitude coordinate name for the v component on a C grid.
+num_of_files_to_read = 1              ! Number of input files listed in /fileList/.
+num_of_scalar2D_fields_to_read = 1    ! Number of horizontal 2-D scalar fields.
+num_of_scalar3D_fields_to_read = 1    ! Number of vertical 3-D scalar fields; all levels are processed.
+num_of_vector2D_fields_to_read = 1    ! Number of horizontal vector pairs.
+num_of_vector3D_fields_to_read = 1    ! Number of 3-D vector triples; all levels are processed.
+timevar_name = 'ocean_time'           ! Time coordinate; its length sets nt.
+vertdim_name = 's_rho'                ! Vertical coordinate; its length sets nz.
+vertical_axis_type = 'sigma'          ! Vertical coordinate type: auto, pressure, depth, sigma, or density.
+do_land_fill = .true.                 ! Replace invalid values and fill land points before filtering.
+do_helmholtz = .true.                 ! Perform the multigrid Helmholtz decomposition.
+do_filtering = .true.                 ! Perform coarse-graining/filtering and write filtered output.
+verbose = .true.                      ! Print major execution phases for tests.
+ncoarse_levels = 5                     ! Number of multigrid levels.
+max_iterations = 500                   ! Maximum linear-solver iterations per multigrid solve.
+abs_tol = 1d-10                        ! Absolute Helmholtz solver tolerance.
+rel_tol = 1d-10                        ! Relative Helmholtz solver tolerance.
+div_tol = 1d10                         ! Divergence tolerance used by the Helmholtz solver.
+nfilter = 1                            ! Number of filter lengths listed in /filterLenList/.
+num_iti_laplace_smooth = 10            ! Harmonic relaxation iterations for harmonic filling.
+OutputPath = 'output'                  ! Directory for decomposition and filtered NetCDF output.
+/
+
+&fileList
+list_filenames = 'ocean_avg.nc'        ! Input files; every time in every file is processed.
+/
+
+&scalar2DList
+list_scalar2D_fieldsNames = 'zeta'     ! 2-D scalar variable names.
+/
+
+&scalar3DList
+list_scalar3D_fieldsNames = 'temp'     ! 3-D scalar variable names; all vertical levels are selected.
+/
+
+&vector2DList
+list_vector2DX_fieldsNames = 'ubar_eastward' ! First component of each 2-D vector.
+list_vector2DY_fieldsNames = 'vbar_northward' ! Second component of each 2-D vector.
+/
+
+&vector3DList
+list_vector3DX_fieldsNames = 'u_eastward' ! First component of each 3-D vector.
+list_vector3DY_fieldsNames = 'v_northward' ! Second component of each 3-D vector.
+list_vector3DZ_fieldsNames = 'w'           ! Third component of each 3-D vector.
+/
+
+&coarseFactorList
+list_coarse_factor_levels = 9, 5, 3, 2, 1 ! Horizontal coarsening factors, finest level must be 1.
+/
+
+&filterLenList
+list_filterLength = 1000               ! Isotropic horizontal filter radius in kilometers.
+/
+
+&fillList
+scalar2D_fill_method = 'harmonic'     ! Fill method per 2-D scalar: harmonic, nearest, or constant/zero.
+scalar2D_fill_value = 0.0              ! Replacement value for invalid values/constant filling.
+scalar3D_fill_method = 'harmonic'     ! Fill method per 3-D scalar field.
+scalar3D_fill_value = 0.0              ! Replacement value for the 3-D scalar field.
+vector2DX_fill_method = 'harmonic'     ! Fill method for the first 2-D vector component.
+vector2DX_fill_value = 0.0             ! Replacement value for the first 2-D vector component.
+vector2DY_fill_method = 'harmonic'     ! Fill method for the second 2-D vector component.
+vector2DY_fill_value = 0.0             ! Replacement value for the second 2-D vector component.
+vector3DX_fill_method = 'harmonic'     ! Fill method for the first 3-D vector component.
+vector3DX_fill_value = 0.0             ! Replacement value for the first 3-D vector component.
+vector3DY_fill_method = 'harmonic'     ! Fill method for the second 3-D vector component.
+vector3DY_fill_value = 0.0             ! Replacement value for the second 3-D vector component.
+vector3DZ_fill_method = 'constant'     ! Fill method for the third 3-D vector component.
+vector3DZ_fill_value = 0.0             ! Replacement value for the third 3-D vector component.
+/

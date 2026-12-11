@@ -37,7 +37,9 @@ module multiGridHelmHoltz
 
         subroutine init_helmholtz()
             ! Allocate and initialize the configured multigrid hierarchy.
+            if (config%verbose .and. taskid == MASTER) print *, 'TRACE: PETSc initialization start'
             call initPETSC()
+            if (config%verbose .and. taskid == MASTER) print *, 'TRACE: PETSc initialization complete'
 
             if (taskid == MASTER) then
                 call set_ncoarse_factors(config%ncoarse_levels)
@@ -48,9 +50,9 @@ module multiGridHelmHoltz
             call MPI_Barrier(MPI_COMM_WORLD, i_err)
 
             call MPI_BCAST(ncoarse_factors, 1, MPI_INTEGER , MASTER, MPI_COMM_WORLD, i_err)
-            call MPI_BCAST(absolute_tolerance, 1, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
-            call MPI_BCAST(relative_tolerance, 1, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
-            call MPI_BCAST(divergence_tolerance, 1, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
+            call MPI_BCAST(absolute_tolerance, 1, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
+            call MPI_BCAST(relative_tolerance, 1, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
+            call MPI_BCAST(divergence_tolerance, 1, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
             call MPI_BCAST(maximum_iterations, 1, MPI_INTEGER , MASTER, MPI_COMM_WORLD, i_err)
     
             call MPI_Barrier(MPI_COMM_WORLD, i_err)
@@ -70,7 +72,10 @@ module multiGridHelmHoltz
             allocate(multiGrid(ncoarse_factors))
             allocate(multiGridMats(ncoarse_factors))
 
+            if (config%verbose .and. taskid == MASTER) print *, 'TRACE: multigrid storage allocated'
+
             call setMultiGrid()
+            if (config%verbose .and. taskid == MASTER) print *, 'TRACE: multigrid hierarchy complete'
 
         end subroutine
 
@@ -100,7 +105,7 @@ module multiGridHelmHoltz
             ! Build one coarse grid level from the original grid metrics.
             class(grid), intent(inout) :: self
             integer, intent(in) :: coarseLevel
-            real, intent(in) :: org_lat(:,:), org_lon(:,:), org_centerDx(:,:), org_centerDy(:,:), org_cellArea(:,:)
+            real(kind=real_kind), intent(in) :: org_lat(:,:), org_lon(:,:), org_centerDx(:,:), org_centerDy(:,:), org_cellArea(:,:)
             
             integer :: nx, ny, shapeArr(2)
 
@@ -139,7 +144,7 @@ module multiGridHelmHoltz
 
         subroutine set_uvel_vvelFromOrig(self, factor, org_uvel, org_vvel, org_cellArea)
             class(grid), intent(inout) :: self
-            real, intent(in) :: org_uvel(:,:), org_vvel(:,:), org_cellArea(:,:)
+            real(kind=real_kind), intent(in) :: org_uvel(:,:), org_vvel(:,:), org_cellArea(:,:)
             
             integer :: factor, nx, ny, shapeArr(2)
 
@@ -175,7 +180,7 @@ module multiGridHelmHoltz
 
         subroutine set_uvel_vvel_byVal(self, uvel, vvel)
             class(grid), intent(inout) :: self
-            real, intent(in) :: uvel(:,:), vvel(:,:)
+            real(kind=real_kind), intent(in) :: uvel(:,:), vvel(:,:)
 
             integer :: factor, nx, ny, shapeArr(2)
 
@@ -214,18 +219,20 @@ module multiGridHelmHoltz
             real(kind=real_kind), allocatable, dimension(:,:) :: dummy
             
             do i = 1, ncoarse_factors
-                call multiGrid(i)%setGrid(factorList(i), ULAT, ULONG, DXU, DYU, UAREA)
+                call multiGrid(i)%setGrid(factorList(i), grid_lat, grid_lon, grid_dx, grid_dy, grid_cell_area)
                 call MPI_Barrier(MPI_COMM_WORLD, i_err)
 
                 call multiGridMats(i)%setMat(multiGrid(i)%nx, multiGrid(i)%ny, &
-                                            multiGrid(i)%centerDx, multiGrid(i)%centerDy)
+                                            multiGrid(i)%centerDx, multiGrid(i)%centerDy, &
+                                            multiGrid(i)%lat)
                 call MPI_Barrier(MPI_COMM_WORLD, i_err)
 
                 allocate(dummy(multiGrid(i)%nx, multiGrid(i)%ny))
                 dummy = 0.0
 
                 call multiGridMats(i)%setRHS(multiGrid(i)%nx, multiGrid(i)%ny, &
-                                            multiGrid(i)%centerDx, multiGrid(i)%centerDy, dummy, dummy)
+                                            multiGrid(i)%centerDx, multiGrid(i)%centerDy, &
+                                            multiGrid(i)%lat, dummy, dummy)
                 call MPI_Barrier(MPI_COMM_WORLD, i_err)
 
                 call multiGridMats(i)%setLHS(multiGrid(i)%nx, multiGrid(i)%ny, dummy, dummy)
@@ -247,8 +254,9 @@ module multiGridHelmHoltz
             real(kind=real_kind), intent(out) :: phi(nx, ny), psi(nx, ny)
 
             integer, intent(in) :: max_Iter
-            real, intent(in) :: rel_Tol, abs_Tol, div_Tol
+            real(kind=real_kind), intent(in) :: rel_Tol, abs_Tol, div_Tol
             integer :: i, factor, nfactors
+            real(kind=dbl_kind) :: t_level
 
             real(kind=real_kind), allocatable, dimension(:,:) :: crs_phi, crs_psi,  &
                                                                  wrk_phi, wrk_psi, &
@@ -272,6 +280,7 @@ module multiGridHelmHoltz
 
             do i = 1, nfactors 
                 factor = factorList(i)
+                t_level = MPI_Wtime()
                 if (taskid == 0 ) then
                     print *, ''
                     print *, ''
@@ -302,6 +311,7 @@ module multiGridHelmHoltz
                 
                 call multiGridMats(i)%resetRHS(multiGrid(i)%nx, multiGrid(i)%ny, &
                                                multiGrid(i)%centerDx, multiGrid(i)%centerDy, &
+                                               multiGrid(i)%lat, &
                                                multiGrid(i)%uvel, multiGrid(i)%vvel)
 
                 call multiGridMats(i)%resetLHS(multiGrid(i)%nx, multiGrid(i)%ny, wrk_phi, wrk_psi)
@@ -313,11 +323,19 @@ module multiGridHelmHoltz
 
                 call multiGridMats(i)%getSol(multiGrid(i)%nx, multiGrid(i)%ny, crs_phi, crs_psi)
 
+                if (nfactors == 1) then
+                    if (taskid == 0) then
+                        phi = crs_phi
+                        psi = crs_psi
+                        print *, 'single-level C-grid solve complete; residual correction skipped'
+                    endif
+                else
                 if (taskid == 0 ) then                    
                     phi_seed = crs_phi
                     psi_seed = crs_psi
                     
-                    call getPolTorVelFD(crs_psi, crs_phi, multiGrid(i)%centerDx, multiGrid(i)%centerDy, &
+                    call getPolTorVelFD(crs_psi, crs_phi, multiGrid(i)%centerDx, multiGrid(i)%centerDy, multiGrid(i)%lat, &
+                                        multiGrid(i)%uvel, multiGrid(i)%vvel, &
                                         uvel_pol, uvel_tor, vvel_pol, vvel_tor)
 
                     res_uvel = multiGrid(i)%uvel - uvel_pol - uvel_tor 
@@ -332,6 +350,7 @@ module multiGridHelmHoltz
 
                 call multiGridMats(i)%resetRHS(multiGrid(i)%nx, multiGrid(i)%ny, &
                                                multiGrid(i)%centerDx, multiGrid(i)%centerDy,&
+                                               multiGrid(i)%lat, &
                                                res_uvel, res_vvel)
 
                 call multiGridMats(i)%resetLHS(multiGrid(i)%nx, multiGrid(i)%ny, wrk_phi, wrk_psi)
@@ -355,6 +374,7 @@ module multiGridHelmHoltz
                 end if
 
                 call multiGridMats(i)%resetLHS(multiGrid(i)%nx, multiGrid(i)%ny, crs_phi, crs_psi)
+                endif
 
                 call MPI_Barrier(MPI_COMM_WORLD, i_err)
 
@@ -366,6 +386,8 @@ module multiGridHelmHoltz
                                 uvel_tor, vvel_tor)
 
                     if ( i == nfactors) deallocate(crs_phi, crs_psi)
+                    if (config%verbose) write(*,'(A,I0,A,F10.3,A)') &
+                        'PROFILE multigrid level factor ', factor, ': ', MPI_Wtime()-t_level, ' s'
                     print *, 'Loop completed'
                     print *, ''
                     print *, ''
@@ -384,7 +406,7 @@ module multiGridHelmHoltz
             ! Decompose every configured vector field into potentials.
             integer :: counter, z_counter, nx, ny, nz
             integer :: max_Iter
-            real :: rel_Tol, abs_Tol, div_Tol
+            real(kind=real_kind) :: rel_Tol, abs_Tol, div_Tol
 
             max_Iter = maximum_iterations
             rel_Tol = relative_tolerance
@@ -403,13 +425,14 @@ module multiGridHelmHoltz
                 call solveByMultiGrid(nx, ny, &
                                     vector2DX_fields(:, :, counter), &
                                     vector2DY_fields(:, :, counter), &
-                                    UAREA, &
+                                    grid_cell_area, &
                                     phi2D_fields(:,:, counter), &
                                     psi2D_fields(:,:, counter), &
                                     max_Iter, rel_Tol, abs_Tol, div_Tol)
 
                 if (taskid == 0) then
-                    call getPolTorVelFD(psi2D_fields(:,:, counter), phi2D_fields(:,:, counter), DXU, DYU,  &
+                    call getPolTorVelFD(psi2D_fields(:,:, counter), phi2D_fields(:,:, counter), grid_dx, grid_dy, grid_lat,  &
+                                        vector2DX_fields(:, :, counter), vector2DY_fields(:, :, counter), &
                                         vector2DX_phi_fields(:, :, counter), vector2DX_psi_fields(:, :, counter), &
                                         vector2DY_phi_fields(:, :, counter), vector2DY_psi_fields(:, :, counter))
                 endif
@@ -426,14 +449,15 @@ module multiGridHelmHoltz
                     call solveByMultiGrid(nx, ny, &
                                         vector3DX_fields(:, :, z_counter, counter), &
                                         vector3DY_fields(:, :, z_counter, counter), &
-                                        UAREA, &
+                                        grid_cell_area, &
                                         phi3D_fields(:,:,z_counter, counter), &
                                         psi3D_fields(:,:,z_counter, counter), &
                                         max_Iter, rel_Tol, abs_Tol, div_Tol)
 
                     if (taskid == 0) then
                         call getPolTorVelFD(psi3D_fields(:,:,z_counter, counter), &
-                                            phi3D_fields(:,:,z_counter, counter), DXU, DYU, &
+                                            phi3D_fields(:,:,z_counter, counter), grid_dx, grid_dy, grid_lat, &
+                                            vector3DX_fields(:, :, z_counter, counter), vector3DY_fields(:, :, z_counter, counter), &
                                             vector3DX_phi_fields(:, :, z_counter, counter), &
                                             vector3DX_psi_fields(:, :, z_counter, counter), &
                                             vector3DY_phi_fields(:, :, z_counter, counter), &
@@ -449,7 +473,7 @@ module multiGridHelmHoltz
             integer, intent(in) :: n_filterlengths
             integer :: ell_counter, counter, z_counter, nx, ny, nz
             integer :: max_Iter
-            real :: rel_Tol, abs_Tol, div_Tol
+            real(kind=real_kind) :: rel_Tol, abs_Tol, div_Tol
 
             max_Iter = maximum_iterations
             rel_Tol = relative_tolerance
@@ -465,7 +489,8 @@ module multiGridHelmHoltz
                     if (taskid == 0) then
                         call getPolTorVelFD(OL_psi2D_fields(:,:, counter, ell_counter),&
                                             OL_phi2D_fields(:,:, counter, ell_counter),&
-                                            DXU, DYU,  &
+                                            grid_dx, grid_dy, grid_lat,  &
+                                            OL_vector2DX_fields(:, :, counter, ell_counter), OL_vector2DY_fields(:, :, counter, ell_counter), &
                                             OL_vector2DX_phi_fields(:, :, counter, ell_counter), &
                                             OL_vector2DX_psi_fields(:, :, counter, ell_counter), &
                                             OL_vector2DY_phi_fields(:, :, counter, ell_counter), &
@@ -479,7 +504,9 @@ module multiGridHelmHoltz
                         if (taskid == 0) then
                             call getPolTorVelFD(OL_psi3D_fields(:,:,z_counter, counter, ell_counter), &
                                                 OL_phi3D_fields(:,:,z_counter, counter, ell_counter), &
-                                                DXU, DYU, &
+                                                grid_dx, grid_dy, grid_lat, &
+                                                OL_vector3DX_fields(:, :, z_counter, counter, ell_counter), &
+                                                OL_vector3DY_fields(:, :, z_counter, counter, ell_counter), &
                                                 OL_vector3DX_phi_fields(:, :, z_counter, counter, ell_counter), &
                                                 OL_vector3DX_psi_fields(:, :, z_counter, counter, ell_counter), &
                                                 OL_vector3DY_phi_fields(:, :, z_counter, counter, ell_counter), &

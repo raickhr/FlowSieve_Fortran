@@ -6,7 +6,9 @@ module helmHoltzDecomp
 #include "petsc/finclude/petscsys.h"
 
     use kinds
+    use constants
     use operators
+    use configurationMod
 
     use petscsys
     use petscmpi
@@ -17,27 +19,29 @@ module helmHoltzDecomp
 
     type :: linearSystemMat
         Mat :: A
+        Mat :: normalA
 
         Vec :: x_globalOnZero
         Vec :: x_local
         Vec :: y_globalOnZero
         Vec :: y_local
+        Vec :: normal_rhs
 
         integer :: nx
         integer :: ny
 
     contains
 
-        procedure :: setMat   => set_mat
-        procedure :: delMat   => del_mat
+        procedure :: setMat   => set_mat_cgrid
+        procedure :: delMat   => del_mat_cgrid
 
-        procedure :: setLHS   => set_lhs
-        procedure :: setRHS   => set_rhs
+        procedure :: setLHS   => set_lhs_cgrid
+        procedure :: setRHS   => set_rhs_cgrid
 
-        procedure :: resetLHS => reset_lhs
-        procedure :: resetRHS => reset_rhs
+        procedure :: resetLHS => reset_lhs_cgrid
+        procedure :: resetRHS => reset_rhs_cgrid
 
-        procedure :: getSol   => get_lhsOnZero
+        procedure :: getSol   => get_lhsOnZero_cgrid
         procedure :: solve    => solve_system
 
     end type linearSystemMat
@@ -92,7 +96,7 @@ contains
     !
     !     y = [u, v, -div(V), -curl(V)]^T.
     !=======================================================================
-    subroutine set_mat(self, nx, ny, dx, dy)
+    subroutine set_mat(self, nx, ny, dx, dy, lat)
 
         class(linearSystemMat), intent(inout) :: self
 
@@ -101,17 +105,20 @@ contains
 
         real(kind=real_kind), intent(in) :: dx(nx, ny)
         real(kind=real_kind), intent(in) :: dy(nx, ny)
+        real(kind=real_kind), intent(in) :: lat(nx, ny)
 
         integer, allocatable :: relPosX(:)
         integer, allocatable :: relPosY(:)
 
         real(kind=real_kind), allocatable :: fdXCoeffs(:)
         real(kind=real_kind), allocatable :: fdYCoeffs(:)
+        real(kind=real_kind), allocatable :: fdYFirstCoeffs(:)
 
         integer :: schemeX
         integer :: schemeY
         integer :: ncoeffsX
         integer :: ncoeffsY
+        integer :: ncoeffsYFirst
         integer :: count
 
         PetscInt :: Istart
@@ -133,7 +140,7 @@ contains
 
         if (rank == 0) then
             write(*,*) "Setting matrix for grid size:", mx, "x", my
-            write(*,*) "Matrix size:", 4 * mx * my, "x", 2 * mx * my
+            write(*,*) "Matrix size:", 2 * mx * my, "x", 2 * mx * my
         end if
 
         call MatCreate(PETSC_COMM_WORLD, self%A, ierr)
@@ -142,7 +149,7 @@ contains
         call MatSetSizes( &
             self%A, &
             PETSC_DECIDE, PETSC_DECIDE, &
-            4 * mx * my, 2 * mx * my, &
+            2 * mx * my, 2 * mx * my, &
             ierr)
         if (ierr /= 0) error stop "MatSetSizes failed"
 
@@ -300,8 +307,15 @@ contains
                     accuracyOrder=6, &
                     scheme=schemeY)
 
+                call getFDcoefficients( &
+                    fdYFirstCoeffs, relPosY, &
+                    derOrder=1, &
+                    accuracyOrder=6, &
+                    scheme=schemeY)
+
                 ncoeffsX = size(fdXCoeffs)
                 ncoeffsY = size(fdYCoeffs)
+                ncoeffsYFirst = size(fdYFirstCoeffs)
 
                 !-----------------------------------------------------------
                 ! Third and fourth block rows:
@@ -344,6 +358,24 @@ contains
 
                 end do
 
+                ! The spherical scalar Laplacian is
+                ! d2/dx2 + d2/dy2 - tan(lat)/R * d/dy.
+                ! Add the connection term to both potential blocks.
+                do count = 1, ncoeffsYFirst
+
+                    val = -tan(lat(i + 1, j + 1)) / radius * &
+                          fdYFirstCoeffs(count) / dy(i + 1, j + 1)
+
+                    ! The row offset selects phi for the third block row and
+                    ! psi for the fourth block row, just as in the second-
+                    ! derivative contributions above.
+                    colIndex = Ii - 2 * mx * my + relPosY(count) * mx
+
+                    call MatSetValue(self%A, Ii, colIndex, val, ADD_VALUES, ierr)
+                    if (ierr /= 0) error stop "MatSetValue failed for spherical Laplacian term"
+
+                end do
+
             end if
 
         end do
@@ -352,6 +384,7 @@ contains
         if (ierr /= 0) error stop "MatAssemblyBegin failed"
 
         call MatAssemblyEnd(self%A, MAT_FINAL_ASSEMBLY, ierr)
+        if (config%verbose .and. rank == 0) write(*,*) 'TRACE: C-grid matrix assembly complete'
         if (ierr /= 0) error stop "MatAssemblyEnd failed"
 
         if (rank == 0) then
@@ -376,7 +409,7 @@ contains
     !=======================================================================
     ! Create and populate the right-hand-side vectors.
     !=======================================================================
-    subroutine set_rhs(self, nx, ny, centerDx, centerDy, uvel, vvel)
+    subroutine set_rhs(self, nx, ny, centerDx, centerDy, lat, uvel, vvel)
         ! Assemble the distributed right-hand-side vector from velocity data.
 
         class(linearSystemMat), intent(inout) :: self
@@ -386,12 +419,11 @@ contains
 
         real(kind=real_kind), intent(in) :: centerDx(nx, ny)
         real(kind=real_kind), intent(in) :: centerDy(nx, ny)
+        real(kind=real_kind), intent(in) :: lat(nx, ny)
 
         real(kind=real_kind), intent(in) :: uvel(:, :)
         real(kind=real_kind), intent(in) :: vvel(:, :)
 
-        real(kind=real_kind), allocatable :: divU(:, :)
-        real(kind=real_kind), allocatable :: curlU(:, :)
 
         PetscInt :: mx
         PetscInt :: my
@@ -415,7 +447,7 @@ contains
 
         call VecSetSizes( &
             self%y_globalOnZero, &
-            PETSC_DECIDE, 4 * mx * my, ierr)
+            PETSC_DECIDE, 2 * mx * my, ierr)
         if (ierr /= 0) error stop "VecSetSizes failed for y_globalOnZero"
 
         call VecSetFromOptions(self%y_globalOnZero, ierr)
@@ -425,12 +457,6 @@ contains
         if (ierr /= 0) error stop "VecSet failed for y_globalOnZero"
 
         if (rank == 0) then
-
-            allocate(divU(nx, ny))
-            allocate(curlU(nx, ny))
-
-            call calcHozDivVertCurlFD( &
-                uvel, vvel, centerDx, centerDy, divU, curlU)
 
             write(*,*) "Creating RHS vectors for grid:", mx, "x", my
 
@@ -452,24 +478,7 @@ contains
                     Ii + mx * my, val, &
                     INSERT_VALUES, ierr)
 
-                val = -divU(i + 1, j + 1)
-
-                call VecSetValue( &
-                    self%y_globalOnZero, &
-                    Ii + 2 * mx * my, val, &
-                    INSERT_VALUES, ierr)
-
-                val = -curlU(i + 1, j + 1)
-
-                call VecSetValue( &
-                    self%y_globalOnZero, &
-                    Ii + 3 * mx * my, val, &
-                    INSERT_VALUES, ierr)
-
             end do
-
-            deallocate(divU)
-            deallocate(curlU)
 
             write(*,*) "RHS vector values assigned"
 
@@ -489,7 +498,7 @@ contains
         if (ierr /= 0) error stop "VecCreate failed for y_local"
 
         call VecSetSizes( &
-            self%y_local, PETSC_DECIDE, 4 * mx * my, ierr)
+            self%y_local, PETSC_DECIDE, 2 * mx * my, ierr)
         if (ierr /= 0) error stop "VecSetSizes failed for y_local"
 
         call VecSetFromOptions(self%y_local, ierr)
@@ -534,7 +543,7 @@ contains
     !=======================================================================
     ! Reset the existing right-hand-side vectors.
     !=======================================================================
-    subroutine reset_rhs(self, nx, ny, centerDx, centerDy, uvel, vvel)
+    subroutine reset_rhs(self, nx, ny, centerDx, centerDy, lat, uvel, vvel)
         ! Replace the right-hand side for a reused linear system.
 
         class(linearSystemMat), intent(inout) :: self
@@ -544,12 +553,11 @@ contains
 
         real(kind=real_kind), intent(in) :: centerDx(nx, ny)
         real(kind=real_kind), intent(in) :: centerDy(nx, ny)
+        real(kind=real_kind), intent(in) :: lat(nx, ny)
 
         real(kind=real_kind), intent(in) :: uvel(:, :)
         real(kind=real_kind), intent(in) :: vvel(:, :)
 
-        real(kind=real_kind), allocatable :: divU(:, :)
-        real(kind=real_kind), allocatable :: curlU(:, :)
 
         PetscInt :: mx
         PetscInt :: my
@@ -573,12 +581,6 @@ contains
 
         if (rank == 0) then
 
-            allocate(divU(nx, ny))
-            allocate(curlU(nx, ny))
-
-            call calcHozDivVertCurlFD( &
-                uvel, vvel, centerDx, centerDy, divU, curlU)
-
             do Ii = 0, mx * my - 1
 
                 i = mod(Ii, mx)
@@ -597,24 +599,7 @@ contains
                     Ii + mx * my, val, &
                     INSERT_VALUES, ierr)
 
-                val = -divU(i + 1, j + 1)
-
-                call VecSetValue( &
-                    self%y_globalOnZero, &
-                    Ii + 2 * mx * my, val, &
-                    INSERT_VALUES, ierr)
-
-                val = -curlU(i + 1, j + 1)
-
-                call VecSetValue( &
-                    self%y_globalOnZero, &
-                    Ii + 3 * mx * my, val, &
-                    INSERT_VALUES, ierr)
-
             end do
-
-            deallocate(divU)
-            deallocate(curlU)
 
             write(*,*) "RHS vector values reassigned"
 
@@ -978,14 +963,232 @@ contains
 
 
     !=======================================================================
-    ! Form and solve the normal equations
-    !
-    !     A^H A x = A^H y
-    !
-    ! using the conjugate-gradient method.
+    ! Distributed C-grid operator and vector assembly.
+    !=======================================================================
+    subroutine set_mat_cgrid(self, nx, ny, dx, dy, lat)
+        class(linearSystemMat), intent(inout) :: self
+        integer, intent(in) :: nx, ny
+        real(kind=real_kind), intent(in) :: dx(nx,ny), dy(nx,ny), lat(nx,ny)
+        PetscInt :: n_u, n_v, n_rows, n_cols, first, last, row, q, i, j
+        PetscInt :: phi_ij, phi_ipj, phi_ijp, psi_ij, psi_ijp, psi_ipj
+        PetscScalar :: value, dx_spherical, dy_spherical
+        real(kind=real_kind) :: dlat, dlon, scale_length, cosp
+        real(kind=dbl_kind) :: t_assembly
+
+        n_u = int((nx-1)*(ny-2), kind=kind(n_u))
+        n_v = int((nx-2)*(ny-1), kind=kind(n_v))
+        n_rows = n_u + n_v + 2
+        n_cols = int(nx*ny + (nx-1)*(ny-1), kind=kind(n_cols))
+        t_assembly = MPI_Wtime()
+        self%nx = nx
+        self%ny = ny
+        dlat = sum(lat(1,2:ny)-lat(1,1:ny-1)) / real(max(1,ny-1),real_kind)
+        dlon = 2.0_real_kind*acos(-1.0_real_kind) / real(nx,real_kind)
+        scale_length = real(radius,real_kind) * dlat
+
+        if (config%verbose .and. rank == 0) write(*,*) 'TRACE: C-grid matrix assembly start', nx, ny, n_rows, n_cols
+
+        call MatCreate(PETSC_COMM_WORLD, self%A, ierr)
+        call MatSetSizes(self%A, PETSC_DECIDE, PETSC_DECIDE, n_rows, n_cols, ierr)
+        call MatSetType(self%A, MATAIJ, ierr)
+        call MatSetUp(self%A, ierr)
+        call MatGetOwnershipRange(self%A, first, last, ierr)
+
+        do row = first, last-1
+            if (row < n_u) then
+                q = row
+                i = mod(q, nx-1) + 1
+                j = q/(nx-1) + 2
+                cosp = cos(lat(i,j))
+                dx_spherical = real(radius,real_kind) * cosp * dlon
+                dy_spherical = real(radius,real_kind) * dlat
+                phi_ij = (i-1) + (j-1)*nx
+                phi_ipj = i + (j-1)*nx
+                psi_ij = nx*ny + (i-1) + (j-2)*(nx-1)
+                psi_ijp = nx*ny + (i-1) + (j-1)*(nx-1)
+                value = scale_length/dx_spherical
+                call MatSetValue(self%A, row, phi_ij, value, ADD_VALUES, ierr)
+                value = -scale_length/dx_spherical
+                call MatSetValue(self%A, row, phi_ipj, value, ADD_VALUES, ierr)
+                value = -scale_length/dy_spherical
+                call MatSetValue(self%A, row, psi_ij, value, ADD_VALUES, ierr)
+                value = scale_length/dy_spherical
+                call MatSetValue(self%A, row, psi_ijp, value, ADD_VALUES, ierr)
+            else if (row < n_u+n_v) then
+                q = row-n_u
+                i = mod(q, nx-2) + 2
+                j = q/(nx-2) + 1
+                cosp = cos(0.5_real_kind*(lat(i,j) + lat(i,j+1)))
+                dx_spherical = real(radius,real_kind) * cosp * dlon
+                dy_spherical = real(radius,real_kind) * dlat
+                phi_ij = (i-1) + (j-1)*nx
+                phi_ijp = (i-1) + j*nx
+                psi_ij = nx*ny + (i-2) + (j-1)*(nx-1)
+                psi_ipj = nx*ny + (i-1) + (j-1)*(nx-1)
+                value = scale_length/dy_spherical
+                call MatSetValue(self%A, row, phi_ij, value, ADD_VALUES, ierr)
+                value = -scale_length/dy_spherical
+                call MatSetValue(self%A, row, phi_ijp, value, ADD_VALUES, ierr)
+                value = scale_length/dx_spherical
+                call MatSetValue(self%A, row, psi_ij, value, ADD_VALUES, ierr)
+                value = -scale_length/dx_spherical
+                call MatSetValue(self%A, row, psi_ipj, value, ADD_VALUES, ierr)
+            else if (row == n_u+n_v) then
+                call MatSetValue(self%A, row, int(0,kind=kind(row)), 1.0d0, ADD_VALUES, ierr)
+            else
+                call MatSetValue(self%A, row, int(nx*ny,kind=kind(row)), 1.0d0, ADD_VALUES, ierr)
+            endif
+            if (ierr /= 0) error stop 'C-grid matrix value insertion failed'
+        end do
+        call MatAssemblyBegin(self%A, MAT_FINAL_ASSEMBLY, ierr)
+        call MatAssemblyEnd(self%A, MAT_FINAL_ASSEMBLY, ierr)
+
+        ! Build a square column-space operator so PETSc GAMG can be used.
+        call MatTransposeMatMult(self%A, self%A, MAT_INITIAL_MATRIX, PETSC_DEFAULT_REAL, self%normalA, ierr)
+        if (ierr /= 0) error stop 'MatTransposeMatMult failed'
+
+        call VecCreate(PETSC_COMM_WORLD, self%x_local, ierr)
+        call VecSetSizes(self%x_local, PETSC_DECIDE, n_cols, ierr)
+        call VecSetFromOptions(self%x_local, ierr)
+        call VecSet(self%x_local, 0.0d0, ierr)
+        call VecCreate(PETSC_COMM_WORLD, self%y_local, ierr)
+        call VecSetSizes(self%y_local, PETSC_DECIDE, n_rows, ierr)
+        call VecSetFromOptions(self%y_local, ierr)
+        call VecSet(self%y_local, 0.0d0, ierr)
+        call VecDuplicate(self%x_local, self%normal_rhs, ierr)
+        if (ierr /= 0) error stop 'VecDuplicate normal RHS failed'
+        if (config%verbose .and. rank == 0) write(*,'(A,F10.3,A)') 'PROFILE matrix assembly: ', MPI_Wtime()-t_assembly, ' s'
+        if (config%verbose .and. rank == 0) write(*,*) 'TRACE: C-grid RHS vector setup start'
+    end subroutine set_mat_cgrid
+
+    subroutine set_rhs_cgrid(self, nx, ny, centerDx, centerDy, lat, uvel, vvel)
+        class(linearSystemMat), intent(inout) :: self
+        integer, intent(in) :: nx, ny
+        real(kind=real_kind), intent(in) :: centerDx(nx,ny), centerDy(nx,ny), lat(nx,ny)
+        real(kind=real_kind), intent(in) :: uvel(:,:), vvel(:,:)
+        real(kind=real_kind), allocatable :: u_c(:,:), v_c(:,:)
+        PetscInt :: n_u, n_v, row, i, j, q
+        real(kind=real_kind) :: dlat, scale_length
+        real(kind=dbl_kind) :: t_rhs
+
+        n_u = int((nx-1)*(ny-2),kind=kind(n_u))
+        n_v = int((nx-2)*(ny-1),kind=kind(n_v))
+        t_rhs = MPI_Wtime()
+        dlat = sum(lat(1,2:ny)-lat(1,1:ny-1)) / real(max(1,ny-1),real_kind)
+        scale_length = real(radius,real_kind) * dlat
+        allocate(u_c(nx-1,ny), v_c(nx,ny-1))
+        u_c = 0.0_real_kind
+        v_c = 0.0_real_kind
+        if (rank == 0) then
+            if (config%verbose) write(*,*) 'TRACE: C-grid RHS input maxima', maxval(abs(uvel)), maxval(abs(vvel))
+            if (trim(adjustl(config%grid_type)) == 'C') then
+                u_c = uvel(1:nx-1,1:ny)
+                v_c = vvel(1:nx,1:ny-1)
+            else
+                do j=1,ny
+                    do i=1,nx-1
+                        u_c(i,j) = 0.5_real_kind*(uvel(i,j)+uvel(i+1,j))
+                    end do
+                end do
+                do j=1,ny-1
+                    do i=1,nx
+                        v_c(i,j) = 0.5_real_kind*(vvel(i,j)+vvel(i,j+1))
+                    end do
+                end do
+            endif
+            do q=0,n_u-1
+                i = mod(q,nx-1)+1
+                j = q/(nx-1)+2
+                call VecSetValue(self%y_local, q, dble(scale_length*u_c(i,j)), INSERT_VALUES, ierr)
+            end do
+            do q=0,n_v-1
+                i = mod(q,nx-2)+2
+                j = q/(nx-2)+1
+                row = n_u+q
+                call VecSetValue(self%y_local, row, dble(scale_length*v_c(i,j)), INSERT_VALUES, ierr)
+            end do
+
+        endif
+        call VecAssemblyBegin(self%y_local, ierr)
+        call VecAssemblyEnd(self%y_local, ierr)
+        if (config%verbose .and. rank == 0) write(*,'(A,F10.3,A)') 'PROFILE RHS assembly: ', MPI_Wtime()-t_rhs, ' s'
+        deallocate(u_c,v_c)
+    end subroutine set_rhs_cgrid
+
+    subroutine reset_rhs_cgrid(self, nx, ny, centerDx, centerDy, lat, uvel, vvel)
+        class(linearSystemMat), intent(inout) :: self
+        integer, intent(in) :: nx, ny
+        real(kind=real_kind), intent(in) :: centerDx(nx,ny), centerDy(nx,ny), lat(nx,ny)
+        real(kind=real_kind), intent(in) :: uvel(:,:), vvel(:,:)
+        call VecSet(self%y_local, 0.0d0, ierr)
+        call set_rhs_cgrid(self, nx, ny, centerDx, centerDy, lat, uvel, vvel)
+    end subroutine reset_rhs_cgrid
+
+    subroutine set_lhs_cgrid(self, nx, ny, phi, psi)
+        class(linearSystemMat), intent(inout) :: self
+        integer, intent(in) :: nx, ny
+        real(kind=real_kind), intent(in) :: phi(:,:), psi(:,:)
+        call VecSet(self%x_local, 0.0d0, ierr)
+    end subroutine set_lhs_cgrid
+
+    subroutine reset_lhs_cgrid(self, nx, ny, phi, psi)
+        class(linearSystemMat), intent(inout) :: self
+        integer, intent(in) :: nx, ny
+        real(kind=real_kind), intent(in) :: phi(:,:), psi(:,:)
+        call VecSet(self%x_local, 0.0d0, ierr)
+    end subroutine reset_lhs_cgrid
+
+    subroutine get_lhsOnZero_cgrid(self, nx, ny, phi, psi)
+        class(linearSystemMat), intent(in) :: self
+        integer, intent(in) :: nx, ny
+        real(kind=real_kind), intent(out) :: phi(nx,ny), psi(nx,ny)
+        Vec :: sol_globalOnZero
+        VecScatter :: gather
+        PetscScalar, pointer :: values(:)
+        PetscInt :: globalSize, i, j, offset
+        nullify(values)
+        call VecScatterCreateToZero(self%x_local, gather, sol_globalOnZero, ierr)
+        call VecScatterBegin(gather, self%x_local, sol_globalOnZero, INSERT_VALUES, SCATTER_FORWARD, ierr)
+        call VecScatterEnd(gather, self%x_local, sol_globalOnZero, INSERT_VALUES, SCATTER_FORWARD, ierr)
+        if (rank == 0) then
+            call VecGetSize(sol_globalOnZero, globalSize, ierr)
+            if (globalSize /= nx*ny+(nx-1)*(ny-1)) error stop 'unexpected C-grid solution size'
+            call VecGetArrayRead(sol_globalOnZero, values, ierr)
+            phi = 0.0_real_kind
+            psi = 0.0_real_kind
+            do j=1,ny
+                do i=1,nx
+                    phi(i,j) = real(values((i-1)+(j-1)*nx+1),kind=real_kind)
+                end do
+            end do
+            offset = nx*ny
+            do j=1,ny-1
+                do i=1,nx-1
+                    psi(i,j) = real(values(offset+(i-1)+(j-1)*(nx-1)+1),kind=real_kind)
+                end do
+            end do
+            call VecRestoreArrayRead(sol_globalOnZero, values, ierr)
+        endif
+        call VecScatterDestroy(gather, ierr)
+        call VecDestroy(sol_globalOnZero, ierr)
+    end subroutine get_lhsOnZero_cgrid
+
+    subroutine del_mat_cgrid(self)
+        class(linearSystemMat), intent(inout) :: self
+        call MatDestroy(self%A, ierr)
+        call MatDestroy(self%normalA, ierr)
+        call VecDestroy(self%x_local, ierr)
+        call VecDestroy(self%y_local, ierr)
+        call VecDestroy(self%normal_rhs, ierr)
+    end subroutine del_mat_cgrid
+
+    !=======================================================================
+    ! Solve the same rectangular least-squares system as the standalone
+    ! analytical test.  The matrix and RHS remain distributed across MPI
+    ! ranks; only the solver formulation is shared exactly with standalone.
     !=======================================================================
     subroutine solve_system(self, maxIter, relTol, absTol, divTol)
-        ! Solve the normal equations with PETSc and check the residual norm.
+        ! Solve the least-squares problem with PETSc and check the residual norm.
 
         class(linearSystemMat), intent(inout) :: self
 
@@ -1001,54 +1204,42 @@ contains
         PetscReal :: solution_norm
 
         PetscInt :: max_iter
+        PetscInt :: its
+        real(kind=dbl_kind) :: t_solve
 
-        Mat :: N
-        Vec :: Ay
         KSP :: ksp
+        PC :: pc
 
         rel_tol = real(relTol, kind=kind(rel_tol))
         abs_tol = real(absTol, kind=kind(abs_tol))
-        div_tol = real(divTol, kind=kind(div_tol))
+        ! PETSc's third KSP tolerance is a divergence threshold, not the
+        ! physical divergence diagnostic.  A small value makes LSQR stop at
+        ! iteration zero; retain the configured tolerances for convergence
+        ! and use the standalone solver's large divergence threshold.
+        div_tol = 1.0e8
 
         max_iter = int(maxIter, kind=kind(max_iter))
 
-        ! Form the normal-equation operator:
-        !
-        !     N = A^H A.
-        call MatCreateNormalHermitian(self%A, N, ierr)
-        if (ierr /= 0) error stop "MatCreateNormalHermitian failed"
-
-        ! Create the normal-equation right-hand-side vector.
-        call VecDuplicate(self%x_local, Ay, ierr)
-        if (ierr /= 0) error stop "VecDuplicate failed for Ay"
-
-        ! Form:
-        !
-        !     Ay = A^H y.
-        call MatMultHermitianTranspose( &
-            self%A, self%y_local, Ay, ierr)
-        if (ierr /= 0) then
-            error stop "MatMultHermitianTranspose failed"
-        end if
-
-        ! Create a KSP solver for:
-        !
-        !     A^H A x = A^H y.
+        ! Solve A*x = b directly with LSQR.  Forming A^T*A squares the
+        ! condition number and was the source of the production/standalone
+        ! discrepancy at high resolution.
         call KSPCreate(PETSC_COMM_WORLD, ksp, ierr)
         if (ierr /= 0) error stop "KSPCreate failed"
 
-        call KSPSetOperators(ksp, N, N, ierr)
+        call KSPSetOperators(ksp, self%A, self%A, ierr)
         if (ierr /= 0) error stop "KSPSetOperators failed"
 
-        ! Solve the normal equations using conjugate gradient.
-        call KSPSetType(ksp, KSPCG, ierr)
+        call KSPSetType(ksp, KSPLSQR, ierr)
         if (ierr /= 0) error stop "KSPSetType failed"
 
-        ! Use the values already stored in self%x_local as the initial guess.
-        call KSPSetInitialGuessNonzero(ksp, PETSC_TRUE, ierr)
-        if (ierr /= 0) then
-            error stop "KSPSetInitialGuessNonzero failed"
-        end if
+        call KSPGetPC(ksp, pc, ierr)
+        if (ierr /= 0) error stop "KSPGetPC failed"
+        call PCSetType(pc, PCNONE, ierr)
+        if (ierr /= 0) error stop "PCSetType failed"
+
+        ! Start from zero, matching the standalone analytical solver.
+        call VecSet(self%x_local, 0.0d0, ierr)
+        if (ierr /= 0) error stop "VecSet failed"
 
         call KSPSetTolerances( &
             ksp, &
@@ -1061,10 +1252,11 @@ contains
         if (ierr /= 0) error stop "KSPSetFromOptions failed"
 
         if (rank == 0) then
-            write(*,*) "Now solving the normal equations"
+            write(*,*) "Now solving the direct least-squares system"
         end if
 
-        call KSPSolve(ksp, Ay, self%x_local, ierr)
+        t_solve = MPI_Wtime()
+        call KSPSolve(ksp, self%y_local, self%x_local, ierr)
         if (ierr /= 0) error stop "KSPSolve failed"
 
         call VecNorm( &
@@ -1072,11 +1264,11 @@ contains
         if (ierr /= 0) error stop "VecNorm failed"
 
         if (rank == 0) then
-            write(*,*) "Solution vector 2-norm:", solution_norm
+            call KSPGetIterationNumber(ksp, its, ierr)
+            write(*,*) "Solution vector 2-norm:", solution_norm, " iterations=", its
+            if (config%verbose) write(*,'(A,F10.3,A)') 'PROFILE LSQR solve: ', MPI_Wtime()-t_solve, ' s'
         end if
 
-        call VecDestroy(Ay, ierr)
-        call MatDestroy(N, ierr)
         call KSPDestroy(ksp, ierr)
 
     end subroutine solve_system

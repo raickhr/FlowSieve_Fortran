@@ -3,6 +3,7 @@ module netcdf_io
     use gridModule
     use ncdf_wrapper
     use kinds
+    use configurationMod
     implicit none
 
     contains
@@ -60,33 +61,6 @@ module netcdf_io
     end subroutine
 
 
-    subroutine getwVertDimVals(fileid, nz, varname_in_ncfile, vertdim_indices, wvertdim_vals, error_string)
-        ! Read selected face/edge vertical coordinate values.
-        integer, intent(in) :: fileid, nz  ! nz is number of z indices in cell center
-        character(*), intent(in) :: varname_in_ncfile, error_string
-        integer, intent(in) :: vertdim_indices(nz+1)
-        real(kind=real_kind), intent(out) :: wvertdim_vals(nz+1)
-
-        integer :: ncerr, varid, vert_index, vert_index_count, startcount(1), endcount(1)
-        real(kind=real_kind) :: readval(1)
-        
-        endcount = (/1/)
-        do vert_index_count=1, nz+1
-            vert_index = vertdim_indices(vert_index_count)
-            startcount = (/vert_index/)
-
-            ncerr = nf90_inq_varid(fileid, varname_in_ncfile, varid)
-            if ( ncerr .NE. nf90_noerr )  call handle_err(ncerr, error_string)
-
-            ncerr = nf90_get_var(fileid, varid, readval, startcount, endcount)
-            if (ncerr .NE. nf90_noerr) call handle_err(ncerr, "error obtaining value of "//varname_in_ncfile)
-            wvertdim_vals(vert_index_count) = readval(1)
-
-        end do
-
-
-    end subroutine
-
     subroutine getVar2D_real(fileid, varname_in_ncfile, varArr,  error_string )
         ! Read a two-dimensional real variable from an open NetCDF file.
         integer, intent(in) :: fileid
@@ -94,10 +68,14 @@ module netcdf_io
         real (kind=real_kind), intent(out):: varArr(:,:)
 
         integer :: ncerr, varid
+        real(kind=real_kind), allocatable :: tmp(:,:)
 
         ncerr = nf90_inq_varid(fileid, varname_in_ncfile, varid)
         if ( ncerr .NE. nf90_noerr )  call handle_err(ncerr, error_string)
-        ncerr = nf90_get_var(fileid, varid, varArr)
+        allocate(tmp(nyu,nxu))
+        ncerr = nf90_get_var(fileid, varid, tmp)
+        if (ncerr == nf90_noerr) varArr = transpose(tmp)
+        deallocate(tmp)
         if ( ncerr .NE. nf90_noerr )  call handle_err(ncerr, error_string)
         print *,'complete reading ', varname_in_ncfile
     end subroutine
@@ -111,6 +89,7 @@ module netcdf_io
         real (kind=real_kind), intent(out):: varArr(:,:)
 
         integer :: ncerr, varid, endcount(4),startcount(4)! ,  longnamelength !,unitlength
+        real(kind=real_kind), allocatable :: tmp(:,:)
 
         ! check to see if variable is present
         ncerr = nf90_inq_varid(fileid, varname_in_ncfile, varid)
@@ -125,9 +104,12 @@ module netcdf_io
         if (ncerr .NE. nf90_noerr) call handle_err(ncerr, "error obtaining long_name of "//varname_in_ncfile)
 
         startcount = (/1, 1, z_index, time_index/) !x, y, z, time
-        endcount = (/nxu, nyu, 1 , 1/)
+        endcount = (/nyu, nxu, 1 , 1/)
 
-        ncerr = nf90_get_var(fileid, varid, varArr, startcount, endcount)
+        allocate(tmp(nyu,nxu))
+        ncerr = nf90_get_var(fileid, varid, tmp, startcount, endcount)
+        if (ncerr == nf90_noerr) varArr = transpose(tmp)
+        deallocate(tmp)
         if ( ncerr .NE. nf90_noerr )  call handle_err(ncerr, error_string)
         print *,'complete reading ', varname_in_ncfile
     end subroutine
@@ -141,6 +123,7 @@ module netcdf_io
         real (kind=real_kind), intent(out):: varArr(:,:)
 
         integer :: ncerr, varid, endcount(3),startcount(3) !, longnamelength !, unitlength
+        real(kind=real_kind), allocatable :: tmp(:,:,:)
 
         ! check to see if variable is present
         ncerr = nf90_inq_varid(fileid, varname_in_ncfile, varid)
@@ -160,12 +143,50 @@ module netcdf_io
         ncerr = nf90_get_att(fileid, varid, "long_name", long_name)
         if (ncerr .NE. nf90_noerr) call handle_err(ncerr, "error obtaining long_name of "//varname_in_ncfile)
 
-        startcount = (/1, 1, time_index/) !x, y, z, time
-        endcount = (/nxu, nyu, 1 /)
+        startcount = (/1, 1, time_index/)
+        endcount = (/nyu, nxu, 1 /)
 
-        ncerr = nf90_get_var(fileid, varid, varArr, startcount, endcount)
+        ! NetCDF-Fortran presents a file variable's dimensions in reverse
+        ! order, so (eta,xi,time) is read as (time,xi,eta).
+        allocate(tmp(1,nxu,nyu))
+        ncerr = nf90_get_var(fileid, varid, tmp)
+        if (ncerr == nf90_noerr) varArr = tmp(1,:,:)
+        deallocate(tmp)
         if ( ncerr .NE. nf90_noerr )  call handle_err(ncerr, error_string)
         print *,'complete reading ', varname_in_ncfile
+    end subroutine
+
+    subroutine getVar2D_C_WithAttrs_real(fileid, varname_in_ncfile, component, time_index, varArr, units, long_name, error_string)
+        ! Read a staggered C-grid vector component and pad it into the
+        ! internal full-grid storage used by the production workflow.
+        integer, intent(in) :: fileid, time_index
+        character(*), intent(in) :: varname_in_ncfile, component, error_string
+        character(len=units_len), intent(out) :: units
+        character(len=longname_len), intent(out) :: long_name
+        real(kind=real_kind), intent(out) :: varArr(:,:)
+        integer :: ncerr, varid
+        real(kind=real_kind), allocatable :: tmp_u(:,:,:), tmp_v(:,:,:)
+
+        ncerr = nf90_inq_varid(fileid, varname_in_ncfile, varid)
+        if (ncerr /= nf90_noerr) call handle_err(ncerr, error_string)
+        ncerr = nf90_get_att(fileid, varid, 'units', units)
+        if (ncerr /= nf90_noerr) call handle_err(ncerr, 'error obtaining units of '//varname_in_ncfile)
+        ncerr = nf90_get_att(fileid, varid, 'long_name', long_name)
+        if (ncerr /= nf90_noerr) call handle_err(ncerr, 'error obtaining long_name of '//varname_in_ncfile)
+
+        varArr = 0.0_real_kind
+        if (trim(adjustl(component)) == 'u') then
+            allocate(tmp_u(1,nxu-1,nyu))
+            ncerr = nf90_get_var(fileid, varid, tmp_u)
+            if (ncerr == nf90_noerr) varArr(1:nxu-1,1:nyu) = tmp_u(1,:,:)
+            deallocate(tmp_u)
+        else
+            allocate(tmp_v(1,nxu,nyu-1))
+            ncerr = nf90_get_var(fileid, varid, tmp_v)
+            if (ncerr == nf90_noerr) varArr(1:nxu,1:nyu-1) = tmp_v(1,:,:)
+            deallocate(tmp_v)
+        endif
+        if (ncerr /= nf90_noerr) call handle_err(ncerr, error_string)
     end subroutine
 
 

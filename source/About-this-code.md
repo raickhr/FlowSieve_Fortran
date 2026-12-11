@@ -36,11 +36,18 @@ For each input file and time index:
 Deallocate arrays, finalize PETSc/MPI, and exit
 ```
 
-The exact execution path is controlled by the preprocessor definitions in
-`src/config.h`. For example, `GAUSSLANDSMOOTH` enables land-point smoothing and
-`HELMHOLTZ` selects the in-process Helmholtz decomposition path. When
-`HELMHOLTZ` is disabled, the program reads previously generated potential files
-from the configured output directory.
+The execution path is controlled at runtime by the `/input/` namelist:
+`do_land_fill` enables NaN/Inf sanitization and harmonic (Laplace-based)
+land-point filling,
+`do_helmholtz` selects in-process Helmholtz decomposition, and `do_filtering`
+enables the filtering and output stage. When `do_helmholtz = .false.`, existing
+potential files are read from the configured output directory.
+
+When `do_land_fill = .true.`, the `/fillList/` namelist selects the treatment
+independently for every configured field component. Supported methods are
+`harmonic`, `nearest`, and `constant` (or `zero`). The corresponding
+`*_fill_value` supplies the replacement value for constant filling and for
+invalid values before the other methods are applied.
 
 ## Module responsibilities
 
@@ -109,16 +116,26 @@ expensive neighborhood and kernel calculations.
 ## Configuration flow
 
 The runtime input is read from standard input, normally by redirecting a file
-such as `tests/input.in`:
+such as `tests/flowsieve.in`:
 
 ```bash
-mpirun -n 4 build/FlowSieve_Fortran/FlowSieve_Fortran < tests/input.in
+mpirun -n 4 build/FlowSieve_Fortran/FlowSieve_Fortran < tests/flowsieve.in
 ```
 
-The `/input/` namelist establishes dimensions, paths, time indices, solver
-settings, and field counts. The subsequent namelists provide the file names,
-field names, vertical indices, coarse factors, and filter lengths. Counts must
-match the corresponding lists.
+The `/input/` namelist establishes paths, solver settings, and field counts.
+Horizontal dimensions, the number of time records, and the number of vertical
+levels are inferred from the first input file. Every available time record and
+every available vertical level is processed; no time bounds or level-index list
+is required. The subsequent namelists provide file names, field names, coarse
+factors, filter lengths, and per-field invalid-value filling methods. Counts
+must match the corresponding lists.
+
+Coordinate variable names are not hard-coded. Set `longitude_name` and
+`latitude_name` to the names used by the input file; the reader accepts either
+one-dimensional coordinates or two-dimensional curvilinear coordinates. The
+analytical test deliberately generates ROMS-style `lon_rho` and `lat_rho`
+coordinates, while MOM6-, ERA5-, GLORYS-, or user-defined names can be selected
+in the namelist without changing the source code.
 
 ## Output flow
 

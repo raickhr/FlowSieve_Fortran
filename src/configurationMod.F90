@@ -15,7 +15,12 @@ module configurationMod
         type, public:: configuration
             !Defining the configuration elements as a Data type
             character (len=pathname_len) :: InputPath  
-            character (len=filename_len) :: gridFile  !Name of the grid files
+            character (len=16) :: grid_type       ! auto, A, or C
+            character (len=16) :: domain_type     ! regional or global
+            character (len=16) :: coordinate_units ! degrees or radians
+            character (len=varname_len) :: longitude_name, latitude_name
+            character (len=varname_len) :: longitude_u_name, latitude_u_name
+            character (len=varname_len) :: longitude_v_name, latitude_v_name
 
             integer :: num_of_files_to_read   !Number of input flies excluding gridfile
             character (len = filename_len), allocatable :: list_filenames(:)
@@ -37,12 +42,22 @@ module configurationMod
 
             character (len = varname_len) :: timevar_name
             character (len = varname_len) :: vertdim_name
-            character (len = varname_len) :: wvertdim_name
+            character (len=16) :: vertical_axis_type
+            logical :: do_land_fill, do_helmholtz, do_filtering
+            logical :: verbose
+            character(len=16), allocatable :: scalar2D_fill_method(:), scalar3D_fill_method(:)
+            character(len=16), allocatable :: vector2DX_fill_method(:), vector2DY_fill_method(:)
+            character(len=16), allocatable :: vector3DX_fill_method(:), vector3DY_fill_method(:), vector3DZ_fill_method(:)
+            real(kind=real_kind), allocatable :: scalar2D_fill_value(:), scalar3D_fill_value(:)
+            real(kind=real_kind), allocatable :: vector2DX_fill_value(:), vector2DY_fill_value(:)
+            real(kind=real_kind), allocatable :: vector3DX_fill_value(:), vector3DY_fill_value(:), vector3DZ_fill_value(:)
             integer :: startTimeIndex   !Start Time index for each file
             integer :: endTimeIndex   !End Time index for each file
             integer :: nx, ny, nz, nt        ! size of the array in each file
-            integer, allocatable :: list_zlevels(:) ! list of zlevels to read
-            integer, allocatable :: list_wzlevels(:) ! list of zlevels to read on top and bottom cell
+            character(len=varname_len) :: x_dim_name, y_dim_name
+            logical :: longitude_is_2d, latitude_is_2d
+            character(len=units_len) :: longitude_units_attr, latitude_units_attr
+            character(len=longname_len) :: longitude_long_name_attr, latitude_long_name_attr
 
             integer :: ncoarse_levels
             integer, allocatable :: list_coarse_factor_levels(:)
@@ -51,7 +66,7 @@ module configurationMod
             real(kind=real_kind) :: abs_tol, rel_tol, div_tol
 
             integer :: nfilter               ! number of filterlengths
-            real, allocatable :: list_filterLength(:)   ! array of the filterlength
+            real(kind=real_kind), allocatable :: list_filterLength(:)   ! array of the filterlength
 
             integer:: num_iti_laplace_smooth  ! number of iteration for laplace smoothing for extending values at land values
 
@@ -77,7 +92,10 @@ module configurationMod
 
             !Defining the configuration elements as a Data type
             character (len=pathname_len) :: InputPath  
-            character (len=filename_len) :: gridFile  !Name of the grid files
+            character (len=16) :: grid_type, domain_type, coordinate_units
+            character (len=varname_len) :: longitude_name, latitude_name
+            character (len=varname_len) :: longitude_u_name, latitude_u_name
+            character (len=varname_len) :: longitude_v_name, latitude_v_name
 
             integer :: num_of_files_to_read   !Number of input flies excluding gridfile
             character (len = filename_len), allocatable , dimension(:):: list_filenames
@@ -100,14 +118,21 @@ module configurationMod
 
             character (len = varname_len) :: timevar_name
             character (len = varname_len) :: vertdim_name
-            character (len = varname_len) :: wvertdim_name
+            character (len=16) :: vertical_axis_type
+            logical :: do_land_fill, do_helmholtz, do_filtering
+            logical :: verbose
+            character(len=16), allocatable :: scalar2D_fill_method(:), scalar3D_fill_method(:)
+            character(len=16), allocatable :: vector2DX_fill_method(:), vector2DY_fill_method(:)
+            character(len=16), allocatable :: vector3DX_fill_method(:), vector3DY_fill_method(:), vector3DZ_fill_method(:)
+            real(kind=real_kind), allocatable :: scalar2D_fill_value(:), scalar3D_fill_value(:)
+            real(kind=real_kind), allocatable :: vector2DX_fill_value(:), vector2DY_fill_value(:)
+            real(kind=real_kind), allocatable :: vector3DX_fill_value(:), vector3DY_fill_value(:), vector3DZ_fill_value(:)
 
             integer :: startTimeIndex   !Start Time index for each file
             integer :: endTimeIndex   !End Time index for each file
             integer :: nx, ny, nz, nt        ! size of the array in each file
+            character(len=varname_len) :: x_dim_name, y_dim_name
 
-            integer, allocatable :: list_zlevels(:) ! list of zlevels to read
-            integer, allocatable :: list_wzlevels(:) ! list of zlevels to read on top and bottom cell
 
             integer :: ncoarse_levels ! number of coarsening levels for Helmholtz decomposition
             integer, allocatable :: list_coarse_factor_levels(:)
@@ -116,7 +141,7 @@ module configurationMod
             real(kind=real_kind) :: abs_tol, rel_tol, div_tol ! absolute tolerance, relative tolerance and divergence tolerance
 
             integer :: nfilter               ! number of filterlengths
-            real, allocatable , dimension(:):: list_filterLength   ! array of the filterlength
+            real(kind=real_kind), allocatable , dimension(:):: list_filterLength   ! array of the filterlength
 
             integer:: num_iti_laplace_smooth  ! number of iteration for laplace smoothing for extending values at land values
             
@@ -129,7 +154,9 @@ module configurationMod
             
             namelist /input/ &
                     & InputPath,&
-                    & gridFile,&
+                    & grid_type, domain_type, coordinate_units, &
+                    & longitude_name, latitude_name, longitude_u_name, latitude_u_name, &
+                    & longitude_v_name, latitude_v_name, &
                     & num_of_files_to_read, &
                     & num_of_scalar2D_fields_to_read, &
                     & num_of_scalar3D_fields_to_read, &
@@ -137,10 +164,8 @@ module configurationMod
                     & num_of_vector3D_fields_to_read, &
                     & timevar_name, &
                     & vertdim_name, &
-                    & wvertdim_name, &
-                    & startTimeIndex, &
-                    & endTimeIndex, &
-                    & nx, ny, nz, nt, &
+                    & vertical_axis_type, &
+                    & do_land_fill, do_helmholtz, do_filtering, verbose, &
                     & ncoarse_levels, &
                     & max_iterations, &
                     & abs_tol, rel_tol, div_tol, &
@@ -166,20 +191,49 @@ module configurationMod
                     & list_vector3DY_fieldsNames, &
                     & list_vector3DZ_fieldsNames
 
-            namelist /zlevelLists/ &
-                    & list_zlevels, list_wzlevels
-
             namelist /coarseFactorList/ &
                     & list_coarse_factor_levels
             namelist /filterLenList/ &
                     & list_filterLength
+            namelist /fillList/ &
+                    & scalar2D_fill_method, scalar2D_fill_value, scalar3D_fill_method, scalar3D_fill_value, &
+                    & vector2DX_fill_method, vector2DX_fill_value, vector2DY_fill_method, vector2DY_fill_value, &
+                    & vector3DX_fill_method, vector3DX_fill_value, vector3DY_fill_method, vector3DY_fill_value, &
+                    & vector3DZ_fill_method, vector3DZ_fill_value
 
+
+            ! Explicit first-release defaults for optional automatic detection.
+            grid_type = 'auto'
+            domain_type = 'regional'
+            coordinate_units = 'degrees'
+            vertical_axis_type = 'auto'
+            do_land_fill = .true.
+            do_helmholtz = .true.
+            do_filtering = .true.
+            verbose = .false.
+            startTimeIndex = 1
+            endTimeIndex = -1
+            nx = 0
+            ny = 0
+            nz = 0
+            nt = 0
+            longitude_name = 'longitude'
+            latitude_name = 'latitude'
+            longitude_u_name = 'longitude_u'
+            latitude_u_name = 'latitude_u'
+            longitude_v_name = 'longitude_v'
+            latitude_v_name = 'latitude_v'
 
             print *, 'reading configuration...'
             read(*,input)
 
+            call validate_grid_configuration(grid_type, domain_type, coordinate_units)
+            call validate_vertical_axis(vertical_axis_type)
+
             WRITE(*,'(A50, A)') 'InputPath :', trim(adjustl(InputPath))
-            WRITE(*,'(A50, A)') 'gridFile :', trim(adjustl(gridFile))
+            WRITE(*,'(A50, A)') 'grid_type :', trim(adjustl(grid_type))
+            WRITE(*,'(A50, A)') 'domain_type :', trim(adjustl(domain_type))
+            WRITE(*,'(A50, A)') 'coordinate_units :', trim(adjustl(coordinate_units))
             WRITE(*,'(A50, I4)') 'num_of_files_to_read :', num_of_files_to_read
             WRITE(*,'(A50, I4)') 'num_of_scalar2D_fields_to_read :', num_of_scalar2D_fields_to_read
             WRITE(*,'(A50, I4)') 'num_of_scalar3D_fields_to_read :', num_of_scalar3D_fields_to_read
@@ -187,7 +241,10 @@ module configurationMod
             WRITE(*,'(A50, I4)') 'num_of_vector3D_fields_to_read :', num_of_vector3D_fields_to_read
             WRITE(*,'(A50, A30)') 'timevar_name :', timevar_name
             WRITE(*,'(A50, A30)') 'vertdim_name :', vertdim_name
-            WRITE(*,'(A50, A30)') 'wvertdim_name :', wvertdim_name
+            WRITE(*,'(A50, A30)') 'vertical_axis_type :', vertical_axis_type
+            WRITE(*,'(A50, L1)') 'do_land_fill :', do_land_fill
+            WRITE(*,'(A50, L1)') 'do_helmholtz :', do_helmholtz
+            WRITE(*,'(A50, L1)') 'do_filtering :', do_filtering
             WRITE(*,'(A50, I4)') 'startTimeIndex :', startTimeIndex
             WRITE(*,'(A50, I4)') 'endTimeIndex :', endTimeIndex
             WRITE(*,'(A50, I4, I4, I4, I4)') 'nx, ny, nz, nt :', nx, ny, nz, nt
@@ -203,16 +260,34 @@ module configurationMod
             
             self%InputPath  = trim(adjustl(InputPath))
             self%OutputPath   = trim(adjustl(OutputPath))
-            self%gridFile  = trim(adjustl(gridFile))
+            self%grid_type = trim(adjustl(grid_type))
+            self%domain_type = trim(adjustl(domain_type))
+            self%coordinate_units = trim(adjustl(coordinate_units))
+            self%longitude_name = trim(adjustl(longitude_name))
+            self%latitude_name = trim(adjustl(latitude_name))
+            self%longitude_u_name = trim(adjustl(longitude_u_name))
+            self%latitude_u_name = trim(adjustl(latitude_u_name))
+            self%longitude_v_name = trim(adjustl(longitude_v_name))
+            self%latitude_v_name = trim(adjustl(latitude_v_name))
             self%timevar_name = trim(adjustl(timevar_name))
             self%vertdim_name = trim(adjustl(vertdim_name))
-            self%wvertdim_name = trim(adjustl(wvertdim_name))
+            self%vertical_axis_type = trim(adjustl(vertical_axis_type))
+            self%do_land_fill = do_land_fill
+            self%do_helmholtz = do_helmholtz
+            self%do_filtering = do_filtering
+            self%verbose = verbose
             self%startTimeIndex   = startTimeIndex
             self%endTimeIndex   = endTimeIndex
             self%nx = nx
             self%ny = ny
             self%nz = nz
             self%nt = nt    
+            self%longitude_is_2d = .false.
+            self%latitude_is_2d = .false.
+            self%longitude_units_attr = 'degrees_east'
+            self%latitude_units_attr = 'degrees_north'
+            self%longitude_long_name_attr = trim(adjustl(longitude_name))
+            self%latitude_long_name_attr = trim(adjustl(latitude_name))
 
             self%num_of_files_to_read   = num_of_files_to_read
             self%num_of_scalar2D_fields_to_read = num_of_scalar2D_fields_to_read
@@ -335,32 +410,6 @@ module configurationMod
 
             endif
 
-            if ( nz > 0) then
-                
-                allocate(list_zlevels(nz), list_wzlevels(nz+1))
-                allocate(self%list_zlevels(nz), self%list_wzlevels(nz+1))
-                read(*,zlevelLists)
-
-                print *, ' Following are the vertical level indices that will be read'
-                do counter=1, nz
-                    WRITE(*,'(I50)') list_zlevels(counter)
-                    self%list_zlevels(counter) = list_zlevels(counter)
-                end do
-                print *, ' '
-                print *, ' '
-
-                print *, ' Following are the vertical level indices for top/bottom faces that will be read'
-                do counter=1, nz+1
-                    WRITE(*,'(I50)') list_wzlevels(counter)
-                    self%list_wzlevels(counter) = list_wzlevels(counter)
-                end do
-                print *, ' '
-                print *, ' '
-
-                deallocate(list_zlevels, list_wzlevels)
-
-            endif
-
             if ( ncoarse_levels > 0) then 
                 allocate(list_coarse_factor_levels(ncoarse_levels))
                 allocate(self%list_coarse_factor_levels(ncoarse_levels))
@@ -389,9 +438,81 @@ module configurationMod
                 deallocate(list_filterLength)
             endif
 
+            call allocate_fill_settings(num_of_scalar2D_fields_to_read, num_of_scalar3D_fields_to_read, &
+                num_of_vector2D_fields_to_read, num_of_vector3D_fields_to_read, &
+                scalar2D_fill_method, scalar2D_fill_value, scalar3D_fill_method, scalar3D_fill_value, &
+                vector2DX_fill_method, vector2DX_fill_value, vector2DY_fill_method, vector2DY_fill_value, &
+                vector3DX_fill_method, vector3DX_fill_value, vector3DY_fill_method, vector3DY_fill_value, &
+                vector3DZ_fill_method, vector3DZ_fill_value)
+            read(*,fillList)
+
+            call copy_fill_settings(self, scalar2D_fill_method, scalar2D_fill_value, scalar3D_fill_method, scalar3D_fill_value, &
+                vector2DX_fill_method, vector2DX_fill_value, vector2DY_fill_method, vector2DY_fill_value, &
+                vector3DX_fill_method, vector3DX_fill_value, vector3DY_fill_method, vector3DY_fill_value, &
+                vector3DZ_fill_method, vector3DZ_fill_value)
+
             print *, "Configuration read and set SUCCESS"
 
         end subroutine new_configuration
+
+        subroutine allocate_fill_settings(ns2, ns3, nv2, nv3, sm2, sv2, sm3, sv3, x2m, x2v, y2m, y2v, x3m, x3v, y3m, y3v, z3m, z3v)
+            integer, intent(in) :: ns2, ns3, nv2, nv3
+            character(len=16), allocatable, intent(out) :: sm2(:), sm3(:), x2m(:), y2m(:), x3m(:), y3m(:), z3m(:)
+            real(kind=real_kind), allocatable, intent(out) :: sv2(:), sv3(:), x2v(:), y2v(:), x3v(:), y3v(:), z3v(:)
+            allocate(sm2(max(1,ns2)), sv2(max(1,ns2)), sm3(max(1,ns3)), sv3(max(1,ns3)))
+            allocate(x2m(max(1,nv2)), x2v(max(1,nv2)), y2m(max(1,nv2)), y2v(max(1,nv2)))
+            allocate(x3m(max(1,nv3)), x3v(max(1,nv3)), y3m(max(1,nv3)), y3v(max(1,nv3)), z3m(max(1,nv3)), z3v(max(1,nv3)))
+            sm2='harmonic'; sm3='harmonic'; x2m='harmonic'; y2m='harmonic'; x3m='harmonic'; y3m='harmonic'; z3m='harmonic'
+            sv2=0.0; sv3=0.0; x2v=0.0; y2v=0.0; x3v=0.0; y3v=0.0; z3v=0.0
+        end subroutine allocate_fill_settings
+
+        subroutine copy_fill_settings(self, sm2, sv2, sm3, sv3, x2m, x2v, y2m, y2v, x3m, x3v, y3m, y3v, z3m, z3v)
+            class(configuration), intent(inout) :: self
+            character(len=16), intent(in) :: sm2(:), sm3(:), x2m(:), y2m(:), x3m(:), y3m(:), z3m(:)
+            real(kind=real_kind), intent(in) :: sv2(:), sv3(:), x2v(:), y2v(:), x3v(:), y3v(:), z3v(:)
+            allocate(self%scalar2D_fill_method(size(sm2)), self%scalar2D_fill_value(size(sv2)), &
+                self%scalar3D_fill_method(size(sm3)), self%scalar3D_fill_value(size(sv3)), &
+                self%vector2DX_fill_method(size(x2m)), self%vector2DX_fill_value(size(x2v)), &
+                self%vector2DY_fill_method(size(y2m)), self%vector2DY_fill_value(size(y2v)), &
+                self%vector3DX_fill_method(size(x3m)), self%vector3DX_fill_value(size(x3v)), &
+                self%vector3DY_fill_method(size(y3m)), self%vector3DY_fill_value(size(y3v)), &
+                self%vector3DZ_fill_method(size(z3m)), self%vector3DZ_fill_value(size(z3v)))
+            self%scalar2D_fill_method=sm2; self%scalar2D_fill_value=sv2; self%scalar3D_fill_method=sm3; self%scalar3D_fill_value=sv3
+            self%vector2DX_fill_method=x2m; self%vector2DX_fill_value=x2v; self%vector2DY_fill_method=y2m; self%vector2DY_fill_value=y2v
+            self%vector3DX_fill_method=x3m; self%vector3DX_fill_value=x3v; self%vector3DY_fill_method=y3m; self%vector3DY_fill_value=y3v
+            self%vector3DZ_fill_method=z3m; self%vector3DZ_fill_value=z3v
+        end subroutine copy_fill_settings
+
+        subroutine validate_grid_configuration(grid_type, domain_type, coordinate_units)
+            character(len=*), intent(in) :: grid_type, domain_type, coordinate_units
+            character(len=16) :: normalized_grid, normalized_domain, normalized_units
+
+            normalized_grid = trim(adjustl(grid_type))
+            normalized_domain = trim(adjustl(domain_type))
+            normalized_units = trim(adjustl(coordinate_units))
+
+            if (normalized_grid /= 'auto' .and. normalized_grid /= 'A' .and. normalized_grid /= 'C') then
+                error stop "grid_type must be 'auto', 'A', or 'C'"
+            endif
+            if (normalized_domain /= 'regional' .and. normalized_domain /= 'global') then
+                error stop "domain_type must be 'regional' or 'global'"
+            endif
+            if (normalized_units /= 'degrees' .and. normalized_units /= 'radians') then
+                error stop "coordinate_units must be 'degrees' or 'radians'"
+            endif
+        end subroutine validate_grid_configuration
+
+        subroutine validate_vertical_axis(vertical_axis_type)
+            character(len=*), intent(in) :: vertical_axis_type
+            character(len=16) :: normalized_axis
+
+            normalized_axis = trim(adjustl(vertical_axis_type))
+            if (normalized_axis /= 'auto' .and. normalized_axis /= 'pressure' .and. &
+                normalized_axis /= 'depth' .and. normalized_axis /= 'sigma' .and. &
+                normalized_axis /= 'density') then
+                error stop "vertical_axis_type must be auto, pressure, depth, sigma, or density"
+            endif
+        end subroutine validate_vertical_axis
 
         subroutine deallocate_vars(self)
             ! Release allocatable configuration lists during program shutdown.
@@ -404,9 +525,14 @@ module configurationMod
             if (allocated(self%list_vector3DX_fieldsNames)) deallocate(self%list_vector3DX_fieldsNames)
             if (allocated(self%list_vector3DY_fieldsNames)) deallocate(self%list_vector3DY_fieldsNames)
             if (allocated(self%list_vector3DZ_fieldsNames)) deallocate(self%list_vector3DZ_fieldsNames)
-            if (allocated(self%list_zlevels)) deallocate(self%list_zlevels)
-            if (allocated(self%list_wzlevels)) deallocate(self%list_wzlevels)
             if (allocated(self%list_filterLength)) deallocate(self%list_filterLength)
+            if (allocated(self%scalar2D_fill_method)) deallocate(self%scalar2D_fill_method, self%scalar2D_fill_value)
+            if (allocated(self%scalar3D_fill_method)) deallocate(self%scalar3D_fill_method, self%scalar3D_fill_value)
+            if (allocated(self%vector2DX_fill_method)) deallocate(self%vector2DX_fill_method, self%vector2DX_fill_value)
+            if (allocated(self%vector2DY_fill_method)) deallocate(self%vector2DY_fill_method, self%vector2DY_fill_value)
+            if (allocated(self%vector3DX_fill_method)) deallocate(self%vector3DX_fill_method, self%vector3DX_fill_value)
+            if (allocated(self%vector3DY_fill_method)) deallocate(self%vector3DY_fill_method, self%vector3DY_fill_value)
+            if (allocated(self%vector3DZ_fill_method)) deallocate(self%vector3DZ_fill_method, self%vector3DZ_fill_value)
 
         end subroutine
 

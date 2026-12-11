@@ -10,12 +10,12 @@ module gridModule
     ! 2D grid info
 
     real (kind=real_kind), allocatable, dimension(:,:) :: &
-       &   DXU, DYU,         &  ! {x,y} spacing centered at U points
-       &   ULAT, ULONG,      &  ! {latitude,longitude} of U points (radians)
-       &   UAREA,            &  ! area of U cells
-       &   FCORU,             &   ! Coriolis parameter at U  points
-       &   KMU,               &   ! mask at U points  
-       &   HU                     !Bathymetry at U points      
+       &   grid_dx, grid_dy,             &  ! horizontal spacing in meters
+       &   grid_lat, grid_lon,            &  ! cell-center latitude/longitude (radians)
+       &   grid_cell_area,                &  ! cell area in square meters
+       &   grid_coriolis,                 &  ! Coriolis parameter
+       &   grid_mask,                     &  ! wet/dry mask
+       &   grid_depth                         ! layer depth/thickness
        
     integer (kind = int_kind) :: nxu, nyu, nzu
        
@@ -41,10 +41,10 @@ module gridModule
     
             call MPI_Barrier(MPI_COMM_WORLD, i_err)
 
-            allocate(DXU(nxu, nyu),  DYU(nxu, nyu),     &
-                &   ULAT(nxu, nyu), ULONG(nxu, nyu), &
-                &   UAREA(nxu, nyu), FCORU(nxu, nyu), &
-                &   KMU(nxu, nyu), HU(nxu, nyu), stat=ierr)
+            allocate(grid_dx(nxu, nyu), grid_dy(nxu, nyu), &
+                &   grid_lat(nxu, nyu), grid_lon(nxu, nyu), &
+                &   grid_cell_area(nxu, nyu), grid_coriolis(nxu, nyu), &
+                &   grid_mask(nxu, nyu), grid_depth(nxu, nyu), stat=ierr)
 
             if ( ierr /= 0 ) then
                 print *,'ERROR : could not allocate xy grid at rank', taskid
@@ -57,26 +57,22 @@ module gridModule
             ! Broadcast dimensions and grid geometry from the master rank.
             call MPI_Barrier(MPI_COMM_WORLD, i_err)
 
-            call MPI_BCAST(DXU, nxu*nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
-            call MPI_BCAST(DYU, nxu*nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
-            call MPI_BCAST(ULAT, nxu*nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
-            call MPI_BCAST(ULONG, nxu*nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
-            call MPI_BCAST(KMU, nxu*nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
-            call MPI_BCAST(UAREA, nxu*nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
-            call MPI_BCAST(HU, nxu*nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
-            call MPI_BCAST(FCORU, nxu*nyu, MPI_REAL , MASTER, MPI_COMM_WORLD, i_err)
+            call MPI_BCAST(grid_dx, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
+            call MPI_BCAST(grid_dy, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
+            call MPI_BCAST(grid_lat, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
+            call MPI_BCAST(grid_lon, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
+            call MPI_BCAST(grid_mask, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
+            call MPI_BCAST(grid_cell_area, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
+            call MPI_BCAST(grid_depth, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
+            call MPI_BCAST(grid_coriolis, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
     
             call MPI_Barrier(MPI_COMM_WORLD, i_err)
         end subroutine
 
         subroutine deallocate_gridVars()
             ! Release all grid arrays after processing is complete.
-            deallocate( DXU, DYU,         &  ! {x,y} spacing centered at U points
-                    &   ULAT, ULONG,      &  ! {latitude,longitude} of U points (radians)
-                    &   UAREA,            &  ! area of U cells
-                    &   FCORU,             &   ! Coriolis parameter at U  points
-                    &   KMU,               &   ! mask at U points  
-                    &   HU)                     !Bathymetry at U points      )
+            deallocate(grid_dx, grid_dy, grid_lat, grid_lon, grid_cell_area, &
+                    &   grid_coriolis, grid_mask, grid_depth)
         end subroutine
 
 end module

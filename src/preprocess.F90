@@ -1,5 +1,6 @@
 ! Optional preprocessing operations applied before spatial filtering.
 module preprocess
+    use, intrinsic :: ieee_arithmetic
     use kinds
     use constants
     use gridModule
@@ -14,6 +15,85 @@ module preprocess
 
 
     subroutine laplaceSmoothLand()
+        ! Apply the configured invalid/land fill independently to every field.
+        integer :: counter, z_count
+
+        call sanitize_invalid_fields()
+        do counter = 1, num_scalar2D_fields
+            call fill2d(scalar2D_fields(:,:,counter), config%scalar2D_fill_method(counter), config%scalar2D_fill_value(counter))
+        end do
+        do counter = 1, num_scalar3D_fields
+            do z_count = 1, nzu
+                call fill2d(scalar3D_fields(:,:,z_count,counter), config%scalar3D_fill_method(counter), config%scalar3D_fill_value(counter))
+            end do
+        end do
+        do counter = 1, num_vector2D_fields
+            call fill2d(vector2DX_fields(:,:,counter), config%vector2DX_fill_method(counter), config%vector2DX_fill_value(counter))
+            call fill2d(vector2DY_fields(:,:,counter), config%vector2DY_fill_method(counter), config%vector2DY_fill_value(counter))
+        end do
+        do counter = 1, num_vector3D_fields
+            do z_count = 1, nzu
+                call fill2d(vector3DX_fields(:,:,z_count,counter), config%vector3DX_fill_method(counter), config%vector3DX_fill_value(counter))
+                call fill2d(vector3DY_fields(:,:,z_count,counter), config%vector3DY_fill_method(counter), config%vector3DY_fill_value(counter))
+                call fill2d(vector3DZ_fields(:,:,z_count,counter), config%vector3DZ_fill_method(counter), config%vector3DZ_fill_value(counter))
+            end do
+        end do
+        if (taskid == MASTER) print *, 'configured land/invalid fill complete'
+    end subroutine laplaceSmoothLand
+
+    subroutine fill2d(field, method, value)
+        real(kind=real_kind), intent(inout) :: field(:,:)
+        character(len=*), intent(in) :: method
+        real(kind=real_kind), intent(in) :: value
+        real(kind=real_kind), allocatable :: next(:,:)
+        logical, allocatable :: known(:,:)
+        integer :: i, j, iteration
+        character(len=16) :: normalized_method
+
+        normalized_method = trim(adjustl(method))
+        allocate(next(size(field,1),size(field,2)), known(size(field,1),size(field,2)))
+        where (.not. ieee_is_finite(field)) field = value
+        if (normalized_method == 'constant' .or. normalized_method == 'value' .or. normalized_method == 'zero') then
+            where (grid_mask <= 0) field = value
+        else if (normalized_method == 'nearest') then
+            known = grid_mask > 0
+            do iteration = 1, size(field,1) + size(field,2)
+                next = field
+                do j = 1, size(field,2)
+                    do i = 1, size(field,1)
+                        if (.not. known(i,j)) then
+                            if (i > 1 .and. known(i-1,j)) then
+                                next(i,j) = field(i-1,j)
+                            else if (i < size(field,1) .and. known(i+1,j)) then
+                                next(i,j) = field(i+1,j)
+                            else if (j > 1 .and. known(i,j-1)) then
+                                next(i,j) = field(i,j-1)
+                            else if (j < size(field,2) .and. known(i,j+1)) then
+                                next(i,j) = field(i,j+1)
+                            else
+                                cycle
+                            endif
+                            known(i,j) = .true.
+                        endif
+                    end do
+                end do
+                field = next
+                if (all(known .or. grid_mask > 0)) exit
+            end do
+        else if (normalized_method == 'harmonic' .or. normalized_method == 'laplacian') then
+            do iteration = 1, niter_laplace_smooth
+                next = 0.25_real_kind * (cshift(field,1,1) + cshift(field,-1,1) + &
+                    cshift(field,1,2) + cshift(field,-1,2))
+                where (grid_mask > 0) next = field
+                field = next
+            end do
+        else
+            error stop 'Unknown fill method: use nearest, harmonic, or constant'
+        endif
+        deallocate(next, known)
+    end subroutine fill2d
+
+    subroutine laplaceSmoothLand_legacy()
         ! Smooth land-point values while preserving ocean values.
         integer :: num2D_fields, avg_num2D_fields, rem_num2D_fields, &
                    counter, z_count, iti, offset, procid, ii, jj
@@ -26,7 +106,9 @@ module preprocess
                                              dummy2D(:,:), &
                                              dummy2D_new(:,:)
         
-        num2D_fields = num_scalar2D_fields + (num_scalar3D_fields * nzu)
+        call sanitize_invalid_fields()
+        num2D_fields = num_scalar2D_fields + (num_scalar3D_fields * nzu) + &
+                       2*num_vector2D_fields + (3*num_vector3D_fields*nzu)
 
         if (taskid .EQ. 0) print *,' extending values at land points by laplace smoothing'
 
@@ -49,6 +131,26 @@ module preprocess
             do z_count=1, nzu
                 all2D_fields(:,:, offset) = scalar3D_fields(:, :, z_count, counter)
                 offset = offset+1
+            end do
+        end do
+        do counter=1, num_vector2D_fields
+            all2D_fields(:,:, offset) = vector2DX_fields(:,:,counter)
+            offset = offset + 1
+            all2D_fields(:,:, offset) = vector2DY_fields(:,:,counter)
+            offset = offset + 1
+        end do
+        do counter=1, num_vector3D_fields
+            do z_count=1, nzu
+                all2D_fields(:,:, offset) = vector3DX_fields(:,:,z_count,counter)
+                offset = offset + 1
+            end do
+            do z_count=1, nzu
+                all2D_fields(:,:, offset) = vector3DY_fields(:,:,z_count,counter)
+                offset = offset + 1
+            end do
+            do z_count=1, nzu
+                all2D_fields(:,:, offset) = vector3DZ_fields(:,:,z_count,counter)
+                offset = offset + 1
             end do
         end do
         ! print *, 'num 2d fields', offset-1
@@ -78,7 +180,7 @@ module preprocess
         end do  
         
         call MPI_Barrier(MPI_COMM_WORLD, i_err)  
-        ! Gaussian smoothing 
+        ! Harmonic relaxation reference implementation.
         if (arr_num2D_fields_in_thisproc(taskid + 1) > 0 ) then
             do counter = start_indices(taskid + 1), end_indices(taskid + 1)
                 dummy2D = all2D_fields(:,:, counter)
@@ -95,7 +197,7 @@ module preprocess
                     dummy2D(:,1) = dummy2D(:,2)
                     dummy2D(:,nyu) = dummy2D(:,nyu-1)
                     
-                    where(KMU > 0)
+                    where(grid_mask > 0)
                         dummy2D(:,:) = all2D_fields(:,:, counter)
                     endwhere
                 end do
@@ -110,7 +212,7 @@ module preprocess
         do procid = 0, numtasks-1
             if (arr_num2D_fields_in_thisproc(procid + 1) > 0 ) then
                 do counter = start_indices(procid + 1), end_indices(procid + 1)
-                    call MPI_BCAST(all2D_fields(:,:, counter), nxu * nyu, MPI_REAL , procid, MPI_COMM_WORLD, i_err)
+                    call MPI_BCAST(all2D_fields(:,:, counter), nxu * nyu, MPI_DOUBLE_PRECISION , procid, MPI_COMM_WORLD, i_err)
                     call MPI_Barrier(MPI_COMM_WORLD, i_err)
                 end do
             endif
@@ -128,6 +230,26 @@ module preprocess
                 offset = offset+1
             end do
         end do
+        do counter=1, num_vector2D_fields
+            vector2DX_fields(:,:,counter) = all2D_fields(:,:,offset)
+            offset = offset + 1
+            vector2DY_fields(:,:,counter) = all2D_fields(:,:,offset)
+            offset = offset + 1
+        end do
+        do counter=1, num_vector3D_fields
+            do z_count=1, nzu
+                vector3DX_fields(:,:,z_count,counter) = all2D_fields(:,:,offset)
+                offset = offset + 1
+            end do
+            do z_count=1, nzu
+                vector3DY_fields(:,:,z_count,counter) = all2D_fields(:,:,offset)
+                offset = offset + 1
+            end do
+            do z_count=1, nzu
+                vector3DZ_fields(:,:,z_count,counter) = all2D_fields(:,:,offset)
+                offset = offset + 1
+            end do
+        end do
 
         deallocate(start_indices, end_indices, arr_num2D_fields_in_thisproc)
         deallocate(all2D_fields, dummy2D, dummy2D_new)
@@ -136,4 +258,30 @@ module preprocess
 
 
     end subroutine
+
+    subroutine sanitize_invalid_fields()
+        ! Replace NaN and Inf values before harmonic land-point filling.
+        integer :: counter, z_count
+
+        do counter = 1, num_scalar2D_fields
+            where (.not. ieee_is_finite(scalar2D_fields(:,:,counter))) scalar2D_fields(:,:,counter) = 0.0_real_kind
+        end do
+        do counter = 1, num_scalar3D_fields
+            do z_count = 1, nzu
+                where (.not. ieee_is_finite(scalar3D_fields(:,:,z_count,counter))) &
+                    scalar3D_fields(:,:,z_count,counter) = 0.0_real_kind
+            end do
+        end do
+        do counter = 1, num_vector2D_fields
+            where (.not. ieee_is_finite(vector2DX_fields(:,:,counter))) vector2DX_fields(:,:,counter) = 0.0_real_kind
+            where (.not. ieee_is_finite(vector2DY_fields(:,:,counter))) vector2DY_fields(:,:,counter) = 0.0_real_kind
+        end do
+        do counter = 1, num_vector3D_fields
+            do z_count = 1, nzu
+                where (.not. ieee_is_finite(vector3DX_fields(:,:,z_count,counter))) vector3DX_fields(:,:,z_count,counter) = 0.0_real_kind
+                where (.not. ieee_is_finite(vector3DY_fields(:,:,z_count,counter))) vector3DY_fields(:,:,z_count,counter) = 0.0_real_kind
+                where (.not. ieee_is_finite(vector3DZ_fields(:,:,z_count,counter))) vector3DZ_fields(:,:,z_count,counter) = 0.0_real_kind
+            end do
+        end do
+    end subroutine sanitize_invalid_fields
 end module
