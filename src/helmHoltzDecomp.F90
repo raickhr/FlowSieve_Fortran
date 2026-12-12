@@ -967,16 +967,20 @@ contains
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
         real(kind=real_kind), intent(in) :: dx(nx,ny), dy(nx,ny), lat(nx,ny)
-        PetscInt :: n_u, n_v, n_rows, n_cols, first, last, row, q, i, j
+        PetscInt :: n_u, n_v, n_rows, n_cols, first, last, row, q, i, j, ip, im
         PetscInt :: phi_ij, phi_ipj, phi_ijp, psi_ij, psi_ijp, psi_ipj
         PetscScalar :: value, dx_spherical, dy_spherical
         real(kind=real_kind) :: dlat, dlon, scale_length, cosp
         real(kind=dbl_kind) :: t_assembly
 
-        n_u = int((nx-1)*(ny-2), kind=kind(n_u))
-        n_v = int((nx-2)*(ny-1), kind=kind(n_v))
-        n_rows = n_u + n_v + 2
-        n_cols = int(nx*ny + (nx-1)*(ny-1), kind=kind(n_cols))
+        ! Global longitude is periodic: retain one face per longitude cell
+        ! and wrap the final face/corner back to longitude one.
+        n_u = int(nx*(ny-2), kind=kind(n_u))
+        n_v = int(nx*(ny-1), kind=kind(n_v))
+        ! Add one periodic pole-consistency equation for every longitude at
+        ! each pole, plus two scalar gauge constraints.
+        n_rows = n_u + n_v + 2*nx + 2
+        n_cols = int(nx*ny + nx*(ny-1), kind=kind(n_cols))
         t_assembly = MPI_Wtime()
         self%nx = nx
         self%ny = ny
@@ -995,15 +999,16 @@ contains
         do row = first, last-1
             if (row < n_u) then
                 q = row
-                i = mod(q, nx-1) + 1
-                j = q/(nx-1) + 2
+                i = mod(q, nx) + 1
+                j = q/nx + 2
                 cosp = cos(lat(i,j))
                 dx_spherical = real(radius,real_kind) * cosp * dlon
                 dy_spherical = real(radius,real_kind) * dlat
+                ip = mod(i,nx) + 1
                 phi_ij = (i-1) + (j-1)*nx
-                phi_ipj = i + (j-1)*nx
-                psi_ij = nx*ny + (i-1) + (j-2)*(nx-1)
-                psi_ijp = nx*ny + (i-1) + (j-1)*(nx-1)
+                phi_ipj = (ip-1) + (j-1)*nx
+                psi_ij = nx*ny + (i-1) + (j-2)*nx
+                psi_ijp = nx*ny + (i-1) + (j-1)*nx
                 value = scale_length/dx_spherical
                 call MatSetValue(self%A, row, phi_ij, value, ADD_VALUES, ierr)
                 value = -scale_length/dx_spherical
@@ -1014,15 +1019,17 @@ contains
                 call MatSetValue(self%A, row, psi_ijp, value, ADD_VALUES, ierr)
             else if (row < n_u+n_v) then
                 q = row-n_u
-                i = mod(q, nx-2) + 2
-                j = q/(nx-2) + 1
+                i = mod(q, nx) + 1
+                j = q/nx + 1
                 cosp = cos(0.5_real_kind*(lat(i,j) + lat(i,j+1)))
                 dx_spherical = real(radius,real_kind) * cosp * dlon
                 dy_spherical = real(radius,real_kind) * dlat
+                im = mod(i-2+nx,nx) + 1
+                ip = mod(i,nx) + 1
                 phi_ij = (i-1) + (j-1)*nx
                 phi_ijp = (i-1) + j*nx
-                psi_ij = nx*ny + (i-2) + (j-1)*(nx-1)
-                psi_ipj = nx*ny + (i-1) + (j-1)*(nx-1)
+                psi_ij = nx*ny + (im-1) + (j-1)*nx
+                psi_ipj = nx*ny + (i-1) + (j-1)*nx
                 value = scale_length/dy_spherical
                 call MatSetValue(self%A, row, phi_ij, value, ADD_VALUES, ierr)
                 value = -scale_length/dy_spherical
@@ -1031,7 +1038,21 @@ contains
                 call MatSetValue(self%A, row, psi_ij, value, ADD_VALUES, ierr)
                 value = -scale_length/dx_spherical
                 call MatSetValue(self%A, row, psi_ipj, value, ADD_VALUES, ierr)
-            else if (row == n_u+n_v) then
+            else if (row < n_u+n_v+2*nx) then
+                q = row-n_u-n_v
+                i = mod(q,nx) + 1
+                if (q < nx) then
+                    ! South-pole longitude differences must vanish.
+                    phi_ij = (i-1)
+                    phi_ipj = mod(i,nx)
+                else
+                    ! North-pole longitude differences must vanish.
+                    phi_ij = (i-1) + (ny-1)*nx
+                    phi_ipj = mod(i,nx) + (ny-1)*nx
+                endif
+                call MatSetValue(self%A, row, phi_ij, 1.0d0, ADD_VALUES, ierr)
+                call MatSetValue(self%A, row, phi_ipj, -1.0d0, ADD_VALUES, ierr)
+            else if (row == n_u+n_v+2*nx) then
                 call MatSetValue(self%A, row, int(0,kind=kind(row)), 1.0d0, ADD_VALUES, ierr)
             else
                 call MatSetValue(self%A, row, int(nx*ny,kind=kind(row)), 1.0d0, ADD_VALUES, ierr)
@@ -1065,43 +1086,84 @@ contains
         real(kind=real_kind), intent(in) :: centerDx(nx,ny), centerDy(nx,ny), lat(nx,ny)
         real(kind=real_kind), intent(in) :: uvel(:,:), vvel(:,:)
         real(kind=real_kind), allocatable :: u_c(:,:), v_c(:,:)
-        PetscInt :: n_u, n_v, row, i, j, q
+        PetscInt :: n_u, n_v, row, i, j, q, u_stride, v_stride
         real(kind=real_kind) :: dlat, scale_length
         real(kind=dbl_kind) :: t_rhs
 
-        n_u = int((nx-1)*(ny-2),kind=kind(n_u))
-        n_v = int((nx-2)*(ny-1),kind=kind(n_v))
+        ! Keep the RHS layout identical to set_mat_cgrid.  A global C grid
+        ! has one eastward face for every longitude and every interior
+        ! latitude; its seam is represented by periodic wrapping in the
+        ! matrix.  Regional grids retain the legacy open-boundary layout.
+        if (trim(adjustl(config%domain_type)) == 'global') then
+            n_u = int(nx*(ny-2),kind=kind(n_u))
+            n_v = int(nx*(ny-1),kind=kind(n_v))
+            u_stride = nx
+            v_stride = nx
+        else
+            n_u = int((nx-1)*(ny-2),kind=kind(n_u))
+            n_v = int((nx-2)*(ny-1),kind=kind(n_v))
+            u_stride = nx-1
+            v_stride = nx-2
+        endif
         t_rhs = MPI_Wtime()
         dlat = sum(lat(1,2:ny)-lat(1,1:ny-1)) / real(max(1,ny-1),real_kind)
         scale_length = real(radius,real_kind) * dlat
-        allocate(u_c(nx-1,ny), v_c(nx,ny-1))
+        allocate(u_c(nx,ny), v_c(nx,ny-1))
         u_c = 0.0_real_kind
         v_c = 0.0_real_kind
         if (rank == 0) then
             if (config%verbose) write(*,*) 'TRACE: C-grid RHS input maxima', maxval(abs(uvel)), maxval(abs(vvel))
             if (trim(adjustl(config%grid_type)) == 'C') then
-                u_c = uvel(1:nx-1,1:ny)
-                v_c = vvel(1:nx,1:ny-1)
+                if (trim(adjustl(config%domain_type)) == 'global') then
+                    u_c = uvel(1:nx,1:ny)
+                    v_c = vvel(1:nx,1:ny-1)
+                else
+                    u_c(1:nx-1,:) = uvel(1:nx-1,1:ny)
+                    v_c(1:nx-2,:) = vvel(1:nx-2,1:ny-1)
+                endif
             else
                 do j=1,ny
-                    do i=1,nx-1
-                        u_c(i,j) = 0.5_real_kind*(uvel(i,j)+uvel(i+1,j))
+                    do i=1,nx
+                        if (trim(adjustl(config%domain_type)) == 'global' .and. &
+                            (j == 1 .or. j == ny)) then
+                            ! Longitude is degenerate at the exact poles;
+                            ! do not create a fictitious eastward face there.
+                            u_c(i,j) = 0.0_real_kind
+                        else
+                            ! Periodic arithmetic face interpolation.  This
+                            ! is the adjoint of the C-to-A averaging used for
+                            ! the reconstructed output on the regular ERA5
+                            ! latitude-longitude grid.
+                            u_c(i,j) = 0.5_real_kind*(uvel(i,j)+uvel(mod(i,nx)+1,j))
+                        endif
                     end do
                 end do
                 do j=1,ny-1
                     do i=1,nx
+                        ! The ERA5 latitude grid is regular.  The face lies
+                        ! midway between adjacent latitude centers, so the
+                        ! conservative linear interpolation is the arithmetic
+                        ! average shown here.
                         v_c(i,j) = 0.5_real_kind*(vvel(i,j)+vvel(i,j+1))
                     end do
                 end do
             endif
             do q=0,n_u-1
-                i = mod(q,nx-1)+1
-                j = q/(nx-1)+2
+                if (trim(adjustl(config%domain_type)) == 'global') then
+                    i = mod(q,nx)+1
+                else
+                    i = mod(q,nx-1)+1
+                endif
+                j = q/u_stride+2
                 call VecSetValue(self%y_local, q, dble(scale_length*u_c(i,j)), INSERT_VALUES, ierr)
             end do
             do q=0,n_v-1
-                i = mod(q,nx-2)+2
-                j = q/(nx-2)+1
+                if (trim(adjustl(config%domain_type)) == 'global') then
+                    i = mod(q,nx)+1
+                else
+                    i = mod(q,nx-2)+1
+                endif
+                j = q/v_stride+1
                 row = n_u+q
                 call VecSetValue(self%y_local, row, dble(scale_length*v_c(i,j)), INSERT_VALUES, ierr)
             end do
@@ -1130,7 +1192,48 @@ contains
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
         real(kind=real_kind), intent(in) :: phi(:,:), psi(:,:)
+        integer :: i, j, q
+        PetscInt :: nphi, npsi
+
+        ! Seed the distributed solve with the interpolated solution from the
+        ! preceding coarse level.  The previous implementation discarded
+        ! this seed in solve_system, turning the hierarchy into a sequence of
+        ! independent zero-start solves.
         call VecSet(self%x_local, 0.0d0, ierr)
+        if (trim(adjustl(config%domain_type)) == 'global') then
+            nphi = int(nx*ny, kind=kind(nphi))
+            npsi = int(nx*(ny-1), kind=kind(npsi))
+            if (rank == 0) then
+                do j=1,ny
+                    do i=1,nx
+                        q = (i-1) + (j-1)*nx
+                        call VecSetValue(self%x_local, q, dble(phi(i,j)), INSERT_VALUES, ierr)
+                    end do
+                end do
+                do j=1,ny-1
+                    do i=1,nx
+                        q = nphi + (i-1) + (j-1)*nx
+                        call VecSetValue(self%x_local, q, dble(psi(i,j)), INSERT_VALUES, ierr)
+                    end do
+                end do
+            endif
+        else
+            ! Regional C-grid solutions use the legacy full-potential layout.
+            nphi = int(nx*ny, kind=kind(nphi))
+            npsi = int(nx*ny, kind=kind(npsi))
+            if (rank == 0) then
+                do j=1,ny
+                    do i=1,nx
+                        q = (i-1) + (j-1)*nx
+                        call VecSetValue(self%x_local, q, dble(phi(i,j)), INSERT_VALUES, ierr)
+                        q = nphi + (i-1) + (j-1)*nx
+                        call VecSetValue(self%x_local, q, dble(psi(i,j)), INSERT_VALUES, ierr)
+                    end do
+                end do
+            endif
+        endif
+        call VecAssemblyBegin(self%x_local, ierr)
+        call VecAssemblyEnd(self%x_local, ierr)
     end subroutine set_lhs_cgrid
 
     subroutine reset_lhs_cgrid(self, nx, ny, phi, psi)
@@ -1154,7 +1257,7 @@ contains
         call VecScatterEnd(gather, self%x_local, sol_globalOnZero, INSERT_VALUES, SCATTER_FORWARD, ierr)
         if (rank == 0) then
             call VecGetSize(sol_globalOnZero, globalSize, ierr)
-            if (globalSize /= nx*ny+(nx-1)*(ny-1)) error stop 'unexpected C-grid solution size'
+            if (globalSize /= nx*ny+nx*(ny-1)) error stop 'unexpected C-grid solution size'
             call VecGetArrayRead(sol_globalOnZero, values, ierr)
             phi = 0.0_real_kind
             psi = 0.0_real_kind
@@ -1165,8 +1268,8 @@ contains
             end do
             offset = nx*ny
             do j=1,ny-1
-                do i=1,nx-1
-                    psi(i,j) = real(values(offset+(i-1)+(j-1)*(nx-1)+1),kind=real_kind)
+                do i=1,nx
+                    psi(i,j) = real(values(offset+(i-1)+(j-1)*nx+1),kind=real_kind)
                 end do
             end do
             call VecRestoreArrayRead(sol_globalOnZero, values, ierr)
@@ -1236,9 +1339,9 @@ contains
         call PCSetType(pc, PCGAMG, ierr)
         if (ierr /= 0) error stop "PCSetType failed"
 
-        ! Start from zero for the normal-equation solve.
-        call VecSet(self%x_local, 0.0d0, ierr)
-        if (ierr /= 0) error stop "VecSet failed"
+        ! Use the coarse-grid/interpolated solution supplied by setLHS.
+        call KSPSetInitialGuessNonzero(ksp, PETSC_TRUE, ierr)
+        if (ierr /= 0) error stop "KSPSetInitialGuessNonzero failed"
 
         call KSPSetTolerances( &
             ksp, &

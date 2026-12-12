@@ -118,9 +118,11 @@ program main
                     t_phase = MPI_Wtime()
                     WRITE(writefilename, "(A13,I0.3,A3)") "_phi_psi_time", time_index, ".nc"
                     call makeFileName(config%list_filenames(file_index), writefilename)
+                    if (latitude_reversed) call reverse_helmholtz_output_latitude()
                     call writeUnfiltHelmHoltzDeompFields( trim(adjustl(config%OutputPath))//'/'//writefilename, &
                     &   trim(adjustl(config%x_dim_name)), trim(adjustl(config%y_dim_name)), &
                     &   trim(adjustl(config%vertdim_name)), trim(adjustl(config%timevar_name)))
+                    if (latitude_reversed) call reverse_helmholtz_output_latitude()
                     if (config%verbose) write(*,'(A,F10.3,A)') 'PROFILE Helmholtz output: ', MPI_Wtime()-t_phase, ' s'
                 end if
             else

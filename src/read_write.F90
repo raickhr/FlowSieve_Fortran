@@ -133,7 +133,7 @@ module read_write
         integer :: ncerr, file_id, lon_varid, lat_varid
         integer :: i, j
         real(kind=real_kind), allocatable :: lon(:,:), lat(:,:)
-        real(kind=real_kind) :: dlon, dlat, lon_scale, lat_scale
+        real(kind=real_kind) :: dlon, dlat, lon_scale, lat_scale, swap_value
 
         !---- Open file
         file_netcdf = trim(adjustl(path)) // '/' // trim(adjustl(field_filename))
@@ -162,6 +162,20 @@ module read_write
         endif
         lon = lon * lon_scale
         lat = lat * lat_scale
+
+        ! Coarsening and spherical interpolation use increasing latitude.
+        ! ERA5 commonly stores latitude north-to-south, so reverse the grid
+        ! internally and reverse fields back when writing diagnostics.
+        latitude_reversed = (lat(1,1) > lat(1,nyu))
+        if (latitude_reversed) then
+            do j = 1, nyu/2
+                do i = 1, nxu
+                    swap_value = lat(i,j)
+                    lat(i,j) = lat(i,nyu-j+1)
+                    lat(i,nyu-j+1) = swap_value
+                end do
+            end do
+        endif
         if (config%domain_type == 'global') then
             dlon = 2.0_real_kind * acos(-1.0_real_kind) / real(nxu,real_kind)
         else
@@ -250,8 +264,11 @@ module read_write
             call getTimeVar(file_id, trim(adjustl(timevar_name)), &
                                                   timevar_units, timevar_calendar, time_index, &
                                                   timevar_val, "error getting time variable info "//timevar_name)
-            call getVertDimVals(file_id, nzu, trim(adjustl(vertdim_name)), arr_z_index, vertdim_vals, &
-                                "error getting vertical dim ")
+            if (config%num_of_scalar3D_fields_to_read > 0 .or. &
+                config%num_of_vector3D_fields_to_read > 0) then
+                call getVertDimVals(file_id, nzu, trim(adjustl(vertdim_name)), arr_z_index, vertdim_vals, &
+                                    "error getting vertical dim ")
+            endif
         endif
 
         do field_count =1, num_scalar2D_fields
@@ -355,10 +372,68 @@ module read_write
             end do
         end do
 
+        if (latitude_reversed) call reverse_input_fields_latitude()
+
         ncerr = nf90_close(file_id)
         print *, 'closed file  ', trim(adjustl(filename)), ' ... '
         
     end subroutine
+
+    subroutine reverse_input_fields_latitude()
+        ! Reverse all loaded fields to match the internally ascending grid.
+        integer :: field_count, z_count
+        do field_count = 1, num_scalar2D_fields
+            call reverse_y(scalar2D_fields(:,:,field_count))
+        end do
+        do field_count = 1, num_scalar3D_fields
+            do z_count = 1, nzu
+                call reverse_y(scalar3D_fields(:,:,z_count,field_count))
+            end do
+        end do
+        do field_count = 1, num_vector2D_fields
+            call reverse_y(vector2DX_fields(:,:,field_count))
+            call reverse_y(vector2DY_fields(:,:,field_count))
+        end do
+        do field_count = 1, num_vector3D_fields
+            do z_count = 1, nzu
+                call reverse_y(vector3DX_fields(:,:,z_count,field_count))
+                call reverse_y(vector3DY_fields(:,:,z_count,field_count))
+                call reverse_y(vector3DZ_fields(:,:,z_count,field_count))
+            end do
+        end do
+    end subroutine reverse_input_fields_latitude
+
+    subroutine reverse_y(field)
+        real(kind=real_kind), intent(inout) :: field(:,:)
+        real(kind=real_kind), allocatable :: work(:,:)
+        allocate(work(size(field,1),size(field,2)))
+        work = field(:,size(field,2):1:-1)
+        field = work
+        deallocate(work)
+    end subroutine reverse_y
+
+    subroutine reverse_helmholtz_output_latitude()
+        ! Restore the input latitude ordering before writing decomposition data.
+        integer :: field_count, z_count
+        do field_count = 1, num_vector2D_fields
+            call reverse_y(phi2D_fields(:,:,field_count))
+            call reverse_y(psi2D_fields(:,:,field_count))
+            call reverse_y(vector2DX_phi_fields(:,:,field_count))
+            call reverse_y(vector2DY_phi_fields(:,:,field_count))
+            call reverse_y(vector2DX_psi_fields(:,:,field_count))
+            call reverse_y(vector2DY_psi_fields(:,:,field_count))
+        end do
+        do field_count = 1, num_vector3D_fields
+            do z_count = 1, nzu
+                call reverse_y(phi3D_fields(:,:,z_count,field_count))
+                call reverse_y(psi3D_fields(:,:,z_count,field_count))
+                call reverse_y(vector3DX_phi_fields(:,:,z_count,field_count))
+                call reverse_y(vector3DY_phi_fields(:,:,z_count,field_count))
+                call reverse_y(vector3DX_psi_fields(:,:,z_count,field_count))
+                call reverse_y(vector3DY_psi_fields(:,:,z_count,field_count))
+            end do
+        end do
+    end subroutine reverse_helmholtz_output_latitude
 
     subroutine writeDirectFilteredFields(fullfilename, x_dimname, y_dimname, z_dimname, filter_dimname, time_dimname)
         ! Write fields produced by the direct filtering path.
@@ -652,11 +727,19 @@ module read_write
         call defineDimension(file_id, nxu, xdim_id, x_dimname, 'error in defining xdim')
         call defineDimension(file_id, nyu, ydim_id, y_dimname, 'error in defining ydim')
         if (trim(adjustl(config%grid_type)) == 'C') then
-            call defineDimension(file_id, nxu-1, xu_dim_id, trim(adjustl(x_dimname))//'_u', 'error in defining x_u dim')
+            if (trim(adjustl(config%domain_type)) == 'global') then
+                call defineDimension(file_id, nxu, xu_dim_id, trim(adjustl(x_dimname))//'_u', 'error in defining x_u dim')
+            else
+                call defineDimension(file_id, nxu-1, xu_dim_id, trim(adjustl(x_dimname))//'_u', 'error in defining x_u dim')
+            endif
             call defineDimension(file_id, nyu, yu_dim_id, trim(adjustl(y_dimname))//'_u', 'error in defining y_u dim')
             call defineDimension(file_id, nxu, xv_dim_id, trim(adjustl(x_dimname))//'_v', 'error in defining x_v dim')
             call defineDimension(file_id, nyu-1, yv_dim_id, trim(adjustl(y_dimname))//'_v', 'error in defining y_v dim')
-            call defineDimension(file_id, nxu-1, xpsi_dim_id, trim(adjustl(x_dimname))//'_psi', 'error in defining x_psi dim')
+            if (trim(adjustl(config%domain_type)) == 'global') then
+                call defineDimension(file_id, nxu, xpsi_dim_id, trim(adjustl(x_dimname))//'_psi', 'error in defining x_psi dim')
+            else
+                call defineDimension(file_id, nxu-1, xpsi_dim_id, trim(adjustl(x_dimname))//'_psi', 'error in defining x_psi dim')
+            endif
             call defineDimension(file_id, nyu-1, ypsi_dim_id, trim(adjustl(y_dimname))//'_psi', 'error in defining y_psi dim')
         endif
         call defineDimension(file_id, nzu, zdim_id, z_dimname, 'error in defining zdim')
@@ -860,8 +943,12 @@ module read_write
 
             dummy2d(:, :, 1) = vector2DX_phi_fields(:, :, field_count)
             if (trim(adjustl(config%grid_type)) == 'C') then
-                dummy2d(nxU, :, 1) = 0.0_real_kind
-                ncerr = nf90_put_var(file_id, varids(var_index), dummy2d(1:nxu-1,:,:), start=(/1,1,1/), count=(/nxu-1,nyu,1/))
+                if (trim(adjustl(config%domain_type)) == 'global') then
+                    ncerr = nf90_put_var(file_id, varids(var_index), dummy2d, start=(/1,1,1/), count=(/nxu,nyu,1/))
+                else
+                    dummy2d(nxU, :, 1) = 0.0_real_kind
+                    ncerr = nf90_put_var(file_id, varids(var_index), dummy2d(1:nxu-1,:,:), start=(/1,1,1/), count=(/nxu-1,nyu,1/))
+                endif
             else
             ncerr = nf90_put_var(file_id, varids(var_index), dummy2d,       &
                     start = (/1, 1, 1/), &
@@ -882,8 +969,12 @@ module read_write
 
             dummy2d(:, :, 1) = vector2DX_psi_fields(:, :, field_count)
             if (trim(adjustl(config%grid_type)) == 'C') then
-                dummy2d(nxU, :, 1) = 0.0_real_kind
-                ncerr = nf90_put_var(file_id, varids(var_index), dummy2d(1:nxu-1,:,:), start=(/1,1,1/), count=(/nxu-1,nyu,1/))
+                if (trim(adjustl(config%domain_type)) == 'global') then
+                    ncerr = nf90_put_var(file_id, varids(var_index), dummy2d, start=(/1,1,1/), count=(/nxu,nyu,1/))
+                else
+                    dummy2d(nxU, :, 1) = 0.0_real_kind
+                    ncerr = nf90_put_var(file_id, varids(var_index), dummy2d(1:nxu-1,:,:), start=(/1,1,1/), count=(/nxu-1,nyu,1/))
+                endif
             else
             ncerr = nf90_put_var(file_id, varids(var_index), dummy2d,       &
                     start = (/1, 1, 1/), &
@@ -974,9 +1065,14 @@ module read_write
                                                 check_timevar_units, check_timevar_calendar, 1, &
                                                 check_timevar_val, "error getting time variable info "//timevar_name)
 
-        call getVertDimVals(file_id, nzu, trim(adjustl(vertdim_name)), &
-                            (/(dummy_count, dummy_count=1,nzu, 1)/), &
-                            check_vertdim_vals, "error getting vertical dim ")
+        if (config%num_of_scalar3D_fields_to_read > 0 .or. &
+            config%num_of_vector3D_fields_to_read > 0) then
+            call getVertDimVals(file_id, nzu, trim(adjustl(vertdim_name)), &
+                                (/(dummy_count, dummy_count=1,nzu, 1)/), &
+                                check_vertdim_vals, "error getting vertical dim ")
+        else
+            check_vertdim_vals = 0.0_real_kind
+        endif
 
         if (trim(adjustl(check_timevar_units)) .NE. trim(adjustl(timevar_units))) then
             print *, "TIME UNITS ARE DIFFERENT BETWEEN HELMHOLTZ DECOMP FILES AND MAIN INPUT FILES"

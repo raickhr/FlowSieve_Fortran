@@ -122,8 +122,9 @@ module netcdf_io
         character (len=longname_len), intent(out) :: long_name
         real (kind=real_kind), intent(out):: varArr(:,:)
 
-        integer :: ncerr, varid, endcount(3),startcount(3) !, longnamelength !, unitlength
-        real(kind=real_kind), allocatable :: tmp(:,:,:)
+        integer :: ncerr, varid, ndims, dimids(3), dimlen(3), dim_index
+        character(len=varname_len) :: dim_name
+        real(kind=real_kind), allocatable :: tmp_time_first(:,:,:), tmp_time_last(:,:,:), tmp_2d(:,:)
 
         ! check to see if variable is present
         ncerr = nf90_inq_varid(fileid, varname_in_ncfile, varid)
@@ -143,15 +144,47 @@ module netcdf_io
         ncerr = nf90_get_att(fileid, varid, "long_name", long_name)
         if (ncerr .NE. nf90_noerr) call handle_err(ncerr, "error obtaining long_name of "//varname_in_ncfile)
 
-        startcount = (/1, 1, time_index/)
-        endcount = (/nyu, nxu, 1 /)
+        ncerr = nf90_inquire_variable(fileid, varid, ndims=ndims, dimids=dimids)
+        if (ncerr /= nf90_noerr) call handle_err(ncerr, 'error inspecting dimensions of '//varname_in_ncfile)
 
-        ! NetCDF-Fortran presents a file variable's dimensions in reverse
-        ! order, so (eta,xi,time) is read as (time,xi,eta).
-        allocate(tmp(1,nxu,nyu))
-        ncerr = nf90_get_var(fileid, varid, tmp)
-        if (ncerr == nf90_noerr) varArr = tmp(1,:,:)
-        deallocate(tmp)
+        if (ndims == 2) then
+            ! A true 2-D field has no time dimension; the caller still
+            ! supplies a time index for the common field-processing loop.
+            allocate(tmp_2d(nxu,nyu))
+            ncerr = nf90_get_var(fileid, varid, tmp_2d)
+            if (ncerr == nf90_noerr) varArr = tmp_2d
+            deallocate(tmp_2d)
+        else if (ndims == 3) then
+            dim_index = 0
+            do dim_index = 1, 3
+                ncerr = nf90_inquire_dimension(fileid, dimids(dim_index), name=dim_name)
+                if (ncerr /= nf90_noerr) call handle_err(ncerr, 'error reading dimension name')
+                ncerr = nf90_inquire_dimension(fileid, dimids(dim_index), len=dimlen(dim_index))
+                if (ncerr /= nf90_noerr) call handle_err(ncerr, 'error reading dimension length')
+                if (trim(adjustl(dim_name)) == trim(adjustl(config%timevar_name))) exit
+            end do
+
+            if (dim_index == 1) then
+                ! The NetCDF-Fortran dimension list is reversed from the
+                ! CDL declaration.  This is the common ROMS layout where
+                ! time is first in the Fortran view: (time, x, y).
+                allocate(tmp_time_first(dimlen(1),nxu,nyu))
+                ncerr = nf90_get_var(fileid, varid, tmp_time_first)
+                if (ncerr == nf90_noerr) varArr = tmp_time_first(time_index,:,:)
+                deallocate(tmp_time_first)
+            else if (dim_index == 3) then
+                ! ERA5/CF layout has time first in the file, hence last in
+                ! the Fortran view: (x, y, time).
+                allocate(tmp_time_last(nxu,nyu,dimlen(3)))
+                ncerr = nf90_get_var(fileid, varid, tmp_time_last)
+                if (ncerr == nf90_noerr) varArr = tmp_time_last(:,:,time_index)
+                deallocate(tmp_time_last)
+            else
+                error stop 'time dimension must be first or last for 2-D fields'
+            endif
+        else
+            error stop 'configured 2-D field must have two or three dimensions'
+        endif
         if ( ncerr .NE. nf90_noerr )  call handle_err(ncerr, error_string)
         print *,'complete reading ', varname_in_ncfile
     end subroutine
@@ -176,9 +209,19 @@ module netcdf_io
 
         varArr = 0.0_real_kind
         if (trim(adjustl(component)) == 'u') then
-            allocate(tmp_u(1,nxu-1,nyu))
+            if (trim(adjustl(config%domain_type)) == 'global') then
+                allocate(tmp_u(1,nxu,nyu))
+            else
+                allocate(tmp_u(1,nxu-1,nyu))
+            endif
             ncerr = nf90_get_var(fileid, varid, tmp_u)
-            if (ncerr == nf90_noerr) varArr(1:nxu-1,1:nyu) = tmp_u(1,:,:)
+            if (ncerr == nf90_noerr) then
+                if (trim(adjustl(config%domain_type)) == 'global') then
+                    varArr(1:nxu,1:nyu) = tmp_u(1,:,:)
+                else
+                    varArr(1:nxu-1,1:nyu) = tmp_u(1,:,:)
+                endif
+            endif
             deallocate(tmp_u)
         else
             allocate(tmp_v(1,nxu,nyu-1))

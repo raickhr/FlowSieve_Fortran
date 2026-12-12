@@ -18,6 +18,7 @@ module gridModule
        &   grid_depth                         ! layer depth/thickness
        
     integer (kind = int_kind) :: nxu, nyu, nzu
+    logical :: latitude_reversed = .false.
        
        
     contains
@@ -65,6 +66,7 @@ module gridModule
             call MPI_BCAST(grid_cell_area, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
             call MPI_BCAST(grid_depth, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
             call MPI_BCAST(grid_coriolis, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
+            call MPI_BCAST(latitude_reversed, 1, MPI_LOGICAL, MASTER, MPI_COMM_WORLD, i_err)
     
             call MPI_Barrier(MPI_COMM_WORLD, i_err)
         end subroutine

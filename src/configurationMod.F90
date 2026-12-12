@@ -34,11 +34,16 @@ module configurationMod
             integer :: num_of_vector2D_fields_to_read !Number of fields to filter
             character (len = varname_len), allocatable :: list_vector2DX_fieldsNames(:)
             character (len = varname_len), allocatable :: list_vector2DY_fieldsNames(:)
+            character (len = varname_len), allocatable :: vector2DX_xcoord_names(:), vector2DX_ycoord_names(:), vector2DX_zcoord_names(:)
+            character (len = varname_len), allocatable :: vector2DY_xcoord_names(:), vector2DY_ycoord_names(:), vector2DY_zcoord_names(:)
             
             integer :: num_of_vector3D_fields_to_read !Number of fields to filter
             character (len = varname_len), allocatable :: list_vector3DX_fieldsNames(:)
             character (len = varname_len), allocatable :: list_vector3DY_fieldsNames(:)
             character (len = varname_len), allocatable :: list_vector3DZ_fieldsNames(:)
+            character (len = varname_len), allocatable :: vector3DX_xcoord_names(:), vector3DX_ycoord_names(:), vector3DX_zcoord_names(:)
+            character (len = varname_len), allocatable :: vector3DY_xcoord_names(:), vector3DY_ycoord_names(:), vector3DY_zcoord_names(:)
+            character (len = varname_len), allocatable :: vector3DZ_xcoord_names(:), vector3DZ_ycoord_names(:), vector3DZ_zcoord_names(:)
 
             character (len = varname_len) :: timevar_name
             character (len = varname_len) :: vertdim_name
@@ -109,11 +114,16 @@ module configurationMod
             integer :: num_of_vector2D_fields_to_read !Number of fields to filter
             character (len = varname_len), allocatable , dimension(:):: list_vector2DX_fieldsNames
             character (len = varname_len), allocatable , dimension(:):: list_vector2DY_fieldsNames
+            character (len = varname_len), allocatable , dimension(:):: vector2DX_xcoord_names, vector2DX_ycoord_names, vector2DX_zcoord_names
+            character (len = varname_len), allocatable , dimension(:):: vector2DY_xcoord_names, vector2DY_ycoord_names, vector2DY_zcoord_names
 
             integer :: num_of_vector3D_fields_to_read !Number of fields to filter
             character (len = varname_len), allocatable , dimension(:):: list_vector3DX_fieldsNames
             character (len = varname_len), allocatable , dimension(:):: list_vector3DY_fieldsNames
             character (len = varname_len), allocatable , dimension(:):: list_vector3DZ_fieldsNames
+            character (len = varname_len), allocatable , dimension(:):: vector3DX_xcoord_names, vector3DX_ycoord_names, vector3DX_zcoord_names
+            character (len = varname_len), allocatable , dimension(:):: vector3DY_xcoord_names, vector3DY_ycoord_names, vector3DY_zcoord_names
+            character (len = varname_len), allocatable , dimension(:):: vector3DZ_xcoord_names, vector3DZ_ycoord_names, vector3DZ_zcoord_names
 
 
             character (len = varname_len) :: timevar_name
@@ -152,26 +162,32 @@ module configurationMod
 
             integer :: counter
             
-            namelist /input/ &
-                    & InputPath,&
+            namelist /paths/ &
+                    & InputPath, OutputPath
+
+            namelist /grid/ &
                     & grid_type, domain_type, coordinate_units, &
                     & longitude_name, latitude_name, longitude_u_name, latitude_u_name, &
-                    & longitude_v_name, latitude_v_name, &
+                    & longitude_v_name, latitude_v_name
+
+            namelist /fieldCounts/ &
                     & num_of_files_to_read, &
                     & num_of_scalar2D_fields_to_read, &
                     & num_of_scalar3D_fields_to_read, &
                     & num_of_vector2D_fields_to_read, &
-                    & num_of_vector3D_fields_to_read, &
-                    & timevar_name, &
-                    & vertdim_name, &
-                    & vertical_axis_type, &
-                    & do_land_fill, do_helmholtz, do_filtering, verbose, &
-                    & ncoarse_levels, &
-                    & max_iterations, &
-                    & abs_tol, rel_tol, div_tol, &
-                    & nfilter, &
-                    & num_iti_laplace_smooth, &
-                    & OutputPath
+                    & num_of_vector3D_fields_to_read
+
+            namelist /coordinates/ &
+                    & timevar_name, vertdim_name, vertical_axis_type
+
+            namelist /operations/ &
+                    & do_land_fill, do_helmholtz, do_filtering, verbose
+
+            namelist /solver/ &
+                    & ncoarse_levels, max_iterations, abs_tol, rel_tol, div_tol
+
+            namelist /runtime/ &
+                    & nfilter, num_iti_laplace_smooth
 
             namelist /fileList/ &
                     & list_filenames
@@ -184,12 +200,17 @@ module configurationMod
 
             namelist /vector2DList/ &
                     & list_vector2DX_fieldsNames, &
-                    & list_vector2DY_fieldsNames
+                    & list_vector2DY_fieldsNames, &
+                    & vector2DX_xcoord_names, vector2DX_ycoord_names, vector2DX_zcoord_names, &
+                    & vector2DY_xcoord_names, vector2DY_ycoord_names, vector2DY_zcoord_names
 
             namelist /vector3DList/ &
                     & list_vector3DX_fieldsNames, &
                     & list_vector3DY_fieldsNames, &
-                    & list_vector3DZ_fieldsNames
+                    & list_vector3DZ_fieldsNames, &
+                    & vector3DX_xcoord_names, vector3DX_ycoord_names, vector3DX_zcoord_names, &
+                    & vector3DY_xcoord_names, vector3DY_ycoord_names, vector3DY_zcoord_names, &
+                    & vector3DZ_xcoord_names, vector3DZ_ycoord_names, vector3DZ_zcoord_names
 
             namelist /coarseFactorList/ &
                     & list_coarse_factor_levels
@@ -225,7 +246,13 @@ module configurationMod
             latitude_v_name = 'latitude_v'
 
             print *, 'reading configuration...'
-            read(*,input)
+            read(*,paths)
+            read(*,grid)
+            read(*,fieldCounts)
+            read(*,coordinates)
+            read(*,operations)
+            read(*,solver)
+            read(*,runtime)
 
             call validate_grid_configuration(grid_type, domain_type, coordinate_units)
             call validate_vertical_axis(vertical_axis_type)
@@ -359,9 +386,24 @@ module configurationMod
                 
                 allocate(list_vector2DX_fieldsNames(num_of_vector2D_fields_to_read))
                 allocate(list_vector2DY_fieldsNames(num_of_vector2D_fields_to_read))
+                allocate(vector2DX_xcoord_names(num_of_vector2D_fields_to_read), &
+                         vector2DX_ycoord_names(num_of_vector2D_fields_to_read), &
+                         vector2DX_zcoord_names(num_of_vector2D_fields_to_read), &
+                         vector2DY_xcoord_names(num_of_vector2D_fields_to_read), &
+                         vector2DY_ycoord_names(num_of_vector2D_fields_to_read), &
+                         vector2DY_zcoord_names(num_of_vector2D_fields_to_read))
 
                 allocate(self%list_vector2DX_fieldsNames(num_of_vector2D_fields_to_read))
                 allocate(self%list_vector2DY_fieldsNames(num_of_vector2D_fields_to_read))
+                allocate(self%vector2DX_xcoord_names(num_of_vector2D_fields_to_read), &
+                         self%vector2DX_ycoord_names(num_of_vector2D_fields_to_read), &
+                         self%vector2DX_zcoord_names(num_of_vector2D_fields_to_read), &
+                         self%vector2DY_xcoord_names(num_of_vector2D_fields_to_read), &
+                         self%vector2DY_ycoord_names(num_of_vector2D_fields_to_read), &
+                         self%vector2DY_zcoord_names(num_of_vector2D_fields_to_read))
+
+                vector2DX_xcoord_names = ''; vector2DX_ycoord_names = ''; vector2DX_zcoord_names = ''
+                vector2DY_xcoord_names = ''; vector2DY_ycoord_names = ''; vector2DY_zcoord_names = ''
 
                 read(*,vector2DList)
 
@@ -371,12 +413,20 @@ module configurationMod
                                         trim(adjustl(list_vector2DY_fieldsNames(counter)))
                     self%list_vector2DX_fieldsNames(counter) = trim(adjustl(list_vector2DX_fieldsNames(counter)))
                     self%list_vector2DY_fieldsNames(counter) = trim(adjustl(list_vector2DY_fieldsNames(counter)))
+                    self%vector2DX_xcoord_names(counter) = trim(adjustl(vector2DX_xcoord_names(counter)))
+                    self%vector2DX_ycoord_names(counter) = trim(adjustl(vector2DX_ycoord_names(counter)))
+                    self%vector2DX_zcoord_names(counter) = trim(adjustl(vector2DX_zcoord_names(counter)))
+                    self%vector2DY_xcoord_names(counter) = trim(adjustl(vector2DY_xcoord_names(counter)))
+                    self%vector2DY_ycoord_names(counter) = trim(adjustl(vector2DY_ycoord_names(counter)))
+                    self%vector2DY_zcoord_names(counter) = trim(adjustl(vector2DY_zcoord_names(counter)))
                 end do
                 print *, ' '
                 print *, ' '
 
                 deallocate(list_vector2DX_fieldsNames) 
                 deallocate(list_vector2DY_fieldsNames) 
+                deallocate(vector2DX_xcoord_names, vector2DX_ycoord_names, vector2DX_zcoord_names, &
+                           vector2DY_xcoord_names, vector2DY_ycoord_names, vector2DY_zcoord_names)
 
             endif
 
@@ -385,10 +435,32 @@ module configurationMod
                 allocate(list_vector3DX_fieldsNames(num_of_vector3D_fields_to_read))
                 allocate(list_vector3DY_fieldsNames(num_of_vector3D_fields_to_read))
                 allocate(list_vector3DZ_fieldsNames(num_of_vector3D_fields_to_read))
+                allocate(vector3DX_xcoord_names(num_of_vector3D_fields_to_read), &
+                         vector3DX_ycoord_names(num_of_vector3D_fields_to_read), &
+                         vector3DX_zcoord_names(num_of_vector3D_fields_to_read), &
+                         vector3DY_xcoord_names(num_of_vector3D_fields_to_read), &
+                         vector3DY_ycoord_names(num_of_vector3D_fields_to_read), &
+                         vector3DY_zcoord_names(num_of_vector3D_fields_to_read), &
+                         vector3DZ_xcoord_names(num_of_vector3D_fields_to_read), &
+                         vector3DZ_ycoord_names(num_of_vector3D_fields_to_read), &
+                         vector3DZ_zcoord_names(num_of_vector3D_fields_to_read))
 
                 allocate(self%list_vector3DX_fieldsNames(num_of_vector3D_fields_to_read))
                 allocate(self%list_vector3DY_fieldsNames(num_of_vector3D_fields_to_read))
                 allocate(self%list_vector3DZ_fieldsNames(num_of_vector3D_fields_to_read))
+                allocate(self%vector3DX_xcoord_names(num_of_vector3D_fields_to_read), &
+                         self%vector3DX_ycoord_names(num_of_vector3D_fields_to_read), &
+                         self%vector3DX_zcoord_names(num_of_vector3D_fields_to_read), &
+                         self%vector3DY_xcoord_names(num_of_vector3D_fields_to_read), &
+                         self%vector3DY_ycoord_names(num_of_vector3D_fields_to_read), &
+                         self%vector3DY_zcoord_names(num_of_vector3D_fields_to_read), &
+                         self%vector3DZ_xcoord_names(num_of_vector3D_fields_to_read), &
+                         self%vector3DZ_ycoord_names(num_of_vector3D_fields_to_read), &
+                         self%vector3DZ_zcoord_names(num_of_vector3D_fields_to_read))
+
+                vector3DX_xcoord_names = ''; vector3DX_ycoord_names = ''; vector3DX_zcoord_names = ''
+                vector3DY_xcoord_names = ''; vector3DY_ycoord_names = ''; vector3DY_zcoord_names = ''
+                vector3DZ_xcoord_names = ''; vector3DZ_ycoord_names = ''; vector3DZ_zcoord_names = ''
 
                 read(*,vector3DList)
 
@@ -400,6 +472,15 @@ module configurationMod
                     self%list_vector3DX_fieldsNames(counter) = trim(adjustl(list_vector3DX_fieldsNames(counter)))
                     self%list_vector3DY_fieldsNames(counter) = trim(adjustl(list_vector3DY_fieldsNames(counter)))
                     self%list_vector3DZ_fieldsNames(counter) = trim(adjustl(list_vector3DZ_fieldsNames(counter)))
+                    self%vector3DX_xcoord_names(counter) = trim(adjustl(vector3DX_xcoord_names(counter)))
+                    self%vector3DX_ycoord_names(counter) = trim(adjustl(vector3DX_ycoord_names(counter)))
+                    self%vector3DX_zcoord_names(counter) = trim(adjustl(vector3DX_zcoord_names(counter)))
+                    self%vector3DY_xcoord_names(counter) = trim(adjustl(vector3DY_xcoord_names(counter)))
+                    self%vector3DY_ycoord_names(counter) = trim(adjustl(vector3DY_ycoord_names(counter)))
+                    self%vector3DY_zcoord_names(counter) = trim(adjustl(vector3DY_zcoord_names(counter)))
+                    self%vector3DZ_xcoord_names(counter) = trim(adjustl(vector3DZ_xcoord_names(counter)))
+                    self%vector3DZ_ycoord_names(counter) = trim(adjustl(vector3DZ_ycoord_names(counter)))
+                    self%vector3DZ_zcoord_names(counter) = trim(adjustl(vector3DZ_zcoord_names(counter)))
                 end do
                 print *, ' '
                 print *, ' '
@@ -407,7 +488,40 @@ module configurationMod
                 deallocate(list_vector3DX_fieldsNames)
                 deallocate(list_vector3DY_fieldsNames)
                 deallocate(list_vector3DZ_fieldsNames)
+                deallocate(vector3DX_xcoord_names, vector3DX_ycoord_names, vector3DX_zcoord_names, &
+                           vector3DY_xcoord_names, vector3DY_ycoord_names, vector3DY_zcoord_names, &
+                           vector3DZ_xcoord_names, vector3DZ_ycoord_names, vector3DZ_zcoord_names)
 
+            endif
+
+            ! Derive the computational grid coordinate names from the first
+            ! configured vector field when per-field coordinates are supplied.
+            ! For a C grid, u supplies the rho latitude and v supplies the rho
+            ! longitude; for an A grid, either component supplies both.
+            if (num_of_vector2D_fields_to_read > 0) then
+                if (trim(adjustl(grid_type)) == 'C') then
+                    if (len_trim(self%vector2DY_xcoord_names(1)) > 0) &
+                        self%longitude_name = trim(adjustl(self%vector2DY_xcoord_names(1)))
+                    if (len_trim(self%vector2DX_ycoord_names(1)) > 0) &
+                        self%latitude_name = trim(adjustl(self%vector2DX_ycoord_names(1)))
+                else
+                    if (len_trim(self%vector2DX_xcoord_names(1)) > 0) &
+                        self%longitude_name = trim(adjustl(self%vector2DX_xcoord_names(1)))
+                    if (len_trim(self%vector2DX_ycoord_names(1)) > 0) &
+                        self%latitude_name = trim(adjustl(self%vector2DX_ycoord_names(1)))
+                endif
+            else if (num_of_vector3D_fields_to_read > 0) then
+                if (trim(adjustl(grid_type)) == 'C') then
+                    if (len_trim(self%vector3DY_xcoord_names(1)) > 0) &
+                        self%longitude_name = trim(adjustl(self%vector3DY_xcoord_names(1)))
+                    if (len_trim(self%vector3DX_ycoord_names(1)) > 0) &
+                        self%latitude_name = trim(adjustl(self%vector3DX_ycoord_names(1)))
+                else
+                    if (len_trim(self%vector3DX_xcoord_names(1)) > 0) &
+                        self%longitude_name = trim(adjustl(self%vector3DX_xcoord_names(1)))
+                    if (len_trim(self%vector3DX_ycoord_names(1)) > 0) &
+                        self%latitude_name = trim(adjustl(self%vector3DX_ycoord_names(1)))
+                endif
             endif
 
             if ( ncoarse_levels > 0) then 
@@ -507,10 +621,10 @@ module configurationMod
             character(len=16) :: normalized_axis
 
             normalized_axis = trim(adjustl(vertical_axis_type))
-            if (normalized_axis /= 'auto' .and. normalized_axis /= 'pressure' .and. &
+            if (normalized_axis /= 'none' .and. normalized_axis /= 'auto' .and. normalized_axis /= 'pressure' .and. &
                 normalized_axis /= 'depth' .and. normalized_axis /= 'sigma' .and. &
                 normalized_axis /= 'density') then
-                error stop "vertical_axis_type must be auto, pressure, depth, sigma, or density"
+                error stop "vertical_axis_type must be none, auto, pressure, depth, sigma, or density"
             endif
         end subroutine validate_vertical_axis
 
@@ -522,9 +636,14 @@ module configurationMod
             if (allocated(self%list_scalar3D_fieldsNames)) deallocate(self%list_scalar3D_fieldsNames)
             if (allocated(self%list_vector2DX_fieldsNames)) deallocate(self%list_vector2DX_fieldsNames)
             if (allocated(self%list_vector2DY_fieldsNames)) deallocate(self%list_vector2DY_fieldsNames)
+            if (allocated(self%vector2DX_xcoord_names)) deallocate(self%vector2DX_xcoord_names, self%vector2DX_ycoord_names, self%vector2DX_zcoord_names)
+            if (allocated(self%vector2DY_xcoord_names)) deallocate(self%vector2DY_xcoord_names, self%vector2DY_ycoord_names, self%vector2DY_zcoord_names)
             if (allocated(self%list_vector3DX_fieldsNames)) deallocate(self%list_vector3DX_fieldsNames)
             if (allocated(self%list_vector3DY_fieldsNames)) deallocate(self%list_vector3DY_fieldsNames)
             if (allocated(self%list_vector3DZ_fieldsNames)) deallocate(self%list_vector3DZ_fieldsNames)
+            if (allocated(self%vector3DX_xcoord_names)) deallocate(self%vector3DX_xcoord_names, self%vector3DX_ycoord_names, self%vector3DX_zcoord_names)
+            if (allocated(self%vector3DY_xcoord_names)) deallocate(self%vector3DY_xcoord_names, self%vector3DY_ycoord_names, self%vector3DY_zcoord_names)
+            if (allocated(self%vector3DZ_xcoord_names)) deallocate(self%vector3DZ_xcoord_names, self%vector3DZ_ycoord_names, self%vector3DZ_zcoord_names)
             if (allocated(self%list_filterLength)) deallocate(self%list_filterLength)
             if (allocated(self%scalar2D_fill_method)) deallocate(self%scalar2D_fill_method, self%scalar2D_fill_value)
             if (allocated(self%scalar3D_fill_method)) deallocate(self%scalar3D_fill_method, self%scalar3D_fill_value)
@@ -593,11 +712,26 @@ module configurationMod
                 if (config%num_of_vector2D_fields_to_read > 0) then
                     allocate(config%list_vector2DX_fieldsNames(config%num_of_vector2D_fields_to_read))
                     allocate(config%list_vector2DY_fieldsNames(config%num_of_vector2D_fields_to_read))
+                    allocate(config%vector2DX_xcoord_names(config%num_of_vector2D_fields_to_read), &
+                             config%vector2DX_ycoord_names(config%num_of_vector2D_fields_to_read), &
+                             config%vector2DX_zcoord_names(config%num_of_vector2D_fields_to_read), &
+                             config%vector2DY_xcoord_names(config%num_of_vector2D_fields_to_read), &
+                             config%vector2DY_ycoord_names(config%num_of_vector2D_fields_to_read), &
+                             config%vector2DY_zcoord_names(config%num_of_vector2D_fields_to_read))
                 endif
                 if (config%num_of_vector3D_fields_to_read > 0) then
                     allocate(config%list_vector3DX_fieldsNames(config%num_of_vector3D_fields_to_read))
                     allocate(config%list_vector3DY_fieldsNames(config%num_of_vector3D_fields_to_read))
                     allocate(config%list_vector3DZ_fieldsNames(config%num_of_vector3D_fields_to_read))
+                    allocate(config%vector3DX_xcoord_names(config%num_of_vector3D_fields_to_read), &
+                             config%vector3DX_ycoord_names(config%num_of_vector3D_fields_to_read), &
+                             config%vector3DX_zcoord_names(config%num_of_vector3D_fields_to_read), &
+                             config%vector3DY_xcoord_names(config%num_of_vector3D_fields_to_read), &
+                             config%vector3DY_ycoord_names(config%num_of_vector3D_fields_to_read), &
+                             config%vector3DY_zcoord_names(config%num_of_vector3D_fields_to_read), &
+                             config%vector3DZ_xcoord_names(config%num_of_vector3D_fields_to_read), &
+                             config%vector3DZ_ycoord_names(config%num_of_vector3D_fields_to_read), &
+                             config%vector3DZ_zcoord_names(config%num_of_vector3D_fields_to_read))
                 endif
                 if (config%ncoarse_levels > 0) allocate(config%list_coarse_factor_levels(config%ncoarse_levels))
                 if (config%nfilter > 0) allocate(config%list_filterLength(config%nfilter))
@@ -623,11 +757,26 @@ module configurationMod
             if (config%num_of_vector2D_fields_to_read > 0) then
                 call MPI_BCAST(config%list_vector2DX_fieldsNames, config%num_of_vector2D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
                 call MPI_BCAST(config%list_vector2DY_fieldsNames, config%num_of_vector2D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+                call MPI_BCAST(config%vector2DX_xcoord_names, config%num_of_vector2D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+                call MPI_BCAST(config%vector2DX_ycoord_names, config%num_of_vector2D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+                call MPI_BCAST(config%vector2DX_zcoord_names, config%num_of_vector2D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+                call MPI_BCAST(config%vector2DY_xcoord_names, config%num_of_vector2D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+                call MPI_BCAST(config%vector2DY_ycoord_names, config%num_of_vector2D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+                call MPI_BCAST(config%vector2DY_zcoord_names, config%num_of_vector2D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
             endif
             if (config%num_of_vector3D_fields_to_read > 0) then
                 call MPI_BCAST(config%list_vector3DX_fieldsNames, config%num_of_vector3D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
                 call MPI_BCAST(config%list_vector3DY_fieldsNames, config%num_of_vector3D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
                 call MPI_BCAST(config%list_vector3DZ_fieldsNames, config%num_of_vector3D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+                call MPI_BCAST(config%vector3DX_xcoord_names, config%num_of_vector3D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+                call MPI_BCAST(config%vector3DX_ycoord_names, config%num_of_vector3D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+                call MPI_BCAST(config%vector3DX_zcoord_names, config%num_of_vector3D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+                call MPI_BCAST(config%vector3DY_xcoord_names, config%num_of_vector3D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+                call MPI_BCAST(config%vector3DY_ycoord_names, config%num_of_vector3D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+                call MPI_BCAST(config%vector3DY_zcoord_names, config%num_of_vector3D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+                call MPI_BCAST(config%vector3DZ_xcoord_names, config%num_of_vector3D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+                call MPI_BCAST(config%vector3DZ_ycoord_names, config%num_of_vector3D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+                call MPI_BCAST(config%vector3DZ_zcoord_names, config%num_of_vector3D_fields_to_read*varname_len, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
             endif
             if (config%ncoarse_levels > 0) call MPI_BCAST(config%list_coarse_factor_levels, config%ncoarse_levels, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
             if (config%nfilter > 0) call MPI_BCAST(config%list_filterLength, config%nfilter, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)

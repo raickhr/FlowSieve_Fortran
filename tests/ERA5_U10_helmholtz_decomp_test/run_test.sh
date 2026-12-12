@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR=$(cd "$(dirname "$0")/../.." && pwd)
+TEST_DIR=$(cd "$(dirname "$0")" && pwd)
+FLOWSEIVE_EXE=${FLOWSEIVE_EXE:-$ROOT_DIR/build/FlowSieve_Fortran/FlowSieve_Fortran}
+MPIEXEC=${MPIEXEC:-mpirun}
+MPIEXEC_PATH=${MPIEXEC_PATH:-}
+MPI_NPROCS=${MPI_NPROCS:-1}
+CONDA_ENV=${CONDA_ENV:-mpiNetCDF}
+CONDA_INIT_SCRIPT=${CONDA_INIT_SCRIPT:-$HOME/runConda.sh}
+CONDA_DEACTIVATE_COUNT=${CONDA_DEACTIVATE_COUNT:-2}
+PYTHON=${PYTHON:-python}
+
+if [[ ! -x "$FLOWSEIVE_EXE" ]]; then
+    echo "FlowSieve executable not found or not executable: $FLOWSEIVE_EXE" >&2
+    echo "Build it once first; see README.md and source/Building-this-code.md." >&2
+    exit 1
+fi
+
+if [[ ! -f "$TEST_DIR/INPUT/ERA5_test.nc" ]]; then
+    echo "Missing ERA5 input: $TEST_DIR/INPUT/ERA5_test.nc" >&2
+    exit 1
+fi
+
+activate_python_environment() {
+    if [[ -f "$CONDA_INIT_SCRIPT" ]]; then
+        set +u
+        # shellcheck disable=SC1090
+        source "$CONDA_INIT_SCRIPT"
+        local init_status=$?
+        set -u
+        [[ "$init_status" -eq 0 ]] || return "$init_status"
+    fi
+    if ! command -v conda >/dev/null 2>&1; then
+        if [[ -f /opt/anaconda3/etc/profile.d/conda.sh ]]; then
+            # shellcheck disable=SC1091
+            source /opt/anaconda3/etc/profile.d/conda.sh
+        else
+            echo "conda was not found; cannot activate $CONDA_ENV" >&2
+            exit 1
+        fi
+    fi
+    eval "$(conda shell.bash hook)"
+    set +u
+    conda activate "$CONDA_ENV"
+    local conda_status=$?
+    set -u
+    return "$conda_status"
+}
+
+mkdir -p "$TEST_DIR/OUTPUT" "$TEST_DIR/plots"
+
+echo "[1/3] Activating $CONDA_ENV for ERA5 metadata and Python diagnostics"
+activate_python_environment
+ncdump -h "$TEST_DIR/INPUT/ERA5_test.nc" > "$TEST_DIR/ERA5_test.ncdump.txt"
+echo "ERA5 metadata saved to $TEST_DIR/ERA5_test.ncdump.txt"
+
+echo "[2/3] Deactivating Conda and running production decomposition with $MPI_NPROCS MPI processes"
+for ((deactivate_index=1; deactivate_index<=CONDA_DEACTIVATE_COUNT; deactivate_index++)); do
+    set +u
+    conda deactivate
+    conda_status=$?
+    set -u
+    [[ "$conda_status" -eq 0 ]] || exit "$conda_status"
+done
+if [[ -z "$MPIEXEC_PATH" ]]; then
+    MPIEXEC_PATH=$(command -v "$MPIEXEC" || true)
+fi
+if [[ -z "$MPIEXEC_PATH" || ! -x "$MPIEXEC_PATH" ]]; then
+    echo "MPI launcher not found after Conda deactivation: $MPIEXEC" >&2
+    exit 1
+fi
+mkdir -p "$TEST_DIR/OUTPUT"
+(cd "$TEST_DIR" && "$MPIEXEC_PATH" -n "$MPI_NPROCS" "$FLOWSEIVE_EXE" < flowsieve.in)
+
+echo "[3/3] Reactivating $CONDA_ENV and creating ERA5 diagnostics"
+activate_python_environment
+"$PYTHON" "$TEST_DIR/plot_era5_helmholtz.py" \
+    --input "$TEST_DIR/INPUT/ERA5_test.nc" \
+    --output "$TEST_DIR/OUTPUT/ERA5_test_phi_psi_time001.nc" \
+    --plot-dir "$TEST_DIR/plots"
+
+echo "ERA5 test artifacts: $TEST_DIR"

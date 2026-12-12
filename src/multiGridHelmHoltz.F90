@@ -322,57 +322,12 @@ module multiGridHelmHoltz
 
                 call multiGridMats(i)%getSol(multiGrid(i)%nx, multiGrid(i)%ny, crs_phi, crs_psi)
 
-                if (nfactors == 1) then
-                    if (taskid == 0) then
-                        phi = crs_phi
-                        psi = crs_psi
-                        print *, 'single-level C-grid solve complete; residual correction skipped'
-                    endif
-                else
-                if (taskid == 0 ) then                    
-                    phi_seed = crs_phi
-                    psi_seed = crs_psi
-                    
-                    call getPolTorVelFD(crs_psi, crs_phi, multiGrid(i)%centerDx, multiGrid(i)%centerDy, multiGrid(i)%lat, &
-                                        multiGrid(i)%uvel, multiGrid(i)%vvel, &
-                                        uvel_pol, uvel_tor, vvel_pol, vvel_tor)
-
-                    res_uvel = multiGrid(i)%uvel - uvel_pol - uvel_tor 
-                    res_vvel = multiGrid(i)%vvel - vvel_pol - vvel_tor
-                    wrk_phi = 0.0 
-                    wrk_psi = 0.0
-
-                    print *, 'residual calculation complete'
-
-                endif
-                call MPI_Barrier(MPI_COMM_WORLD, i_err)
-
-                call multiGridMats(i)%resetRHS(multiGrid(i)%nx, multiGrid(i)%ny, &
-                                               multiGrid(i)%centerDx, multiGrid(i)%centerDy,&
-                                               multiGrid(i)%lat, &
-                                               res_uvel, res_vvel)
-
-                call multiGridMats(i)%resetLHS(multiGrid(i)%nx, multiGrid(i)%ny, wrk_phi, wrk_psi)
-
-                if (rank == 0 ) print *, 'LHS RHS from residual set'
-
-                call MPI_Barrier(MPI_COMM_WORLD, i_err)
-
-                call multiGridMats(i)%solve(maxIter = max_Iter, relTol = rel_Tol, &
-                                            absTol = abs_Tol, divTol = div_Tol)
-                call multiGridMats(i)%getSol(multiGrid(i)%nx, multiGrid(i)%ny, crs_phi, crs_psi)
-                
-                if (rank == 0) then 
-                    crs_phi = crs_phi + phi_seed
-                    crs_psi = crs_psi + psi_seed
+                if (taskid == 0) then
+                    phi = crs_phi
+                    psi = crs_psi
                     if (i == nfactors) then
-                        phi = crs_phi
-                        psi = crs_psi 
                         print *, 'collected solutions in original grid'
                     endif
-                end if
-
-                call multiGridMats(i)%resetLHS(multiGrid(i)%nx, multiGrid(i)%ny, crs_phi, crs_psi)
                 endif
 
                 call MPI_Barrier(MPI_COMM_WORLD, i_err)

@@ -56,6 +56,14 @@ module input_data_info
         if (.not. allocated(arr_z_index)) allocate(arr_z_index(num_zlevels))
         if (.not. allocated(vertDim_vals)) allocate(vertDim_vals(num_zlevels)) ! they are in cell center
 
+        ! A 2-D-only input has no vertical coordinate variable.  Keep the
+        ! single internal level needed by the existing field containers, but
+        ! provide a deterministic placeholder for output metadata.
+        if (config%num_of_scalar3D_fields_to_read == 0 .and. &
+            config%num_of_vector3D_fields_to_read == 0) then
+            vertDim_vals = 0.0_real_kind
+        endif
+
         if (taskid == MASTER) call set_arr_z_index()
 
         call MPI_BCAST(arr_z_index, num_zlevels, MPI_INTEGER , MASTER, MPI_COMM_WORLD, i_err)

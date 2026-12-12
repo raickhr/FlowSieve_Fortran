@@ -29,9 +29,9 @@ EARTH_RADIUS = 6_370_000.0
 def _coordinates(nx: int, ny: int) -> dict[str, np.ndarray]:
     """Return regular longitude/latitude coordinates in radians."""
     lon_rho = np.linspace(0.0, 2.0 * np.pi, nx, endpoint=False)
-    lat_rho = np.linspace(-np.deg2rad(89.0), np.deg2rad(89.0), ny)
+    lat_rho = np.linspace(-0.5 * np.pi, 0.5 * np.pi, ny)
 
-    lon_u = 0.5 * (lon_rho[:-1] + lon_rho[1:])
+    lon_u = (lon_rho + 0.5 * (lon_rho[1] - lon_rho[0])) % (2.0 * np.pi)
     lat_u = lat_rho
     lon_v = lon_rho
     lat_v = 0.5 * (lat_rho[:-1] + lat_rho[1:])
@@ -103,13 +103,16 @@ def _analytic_fields(
     # Fortran test: phi is rho-centered and psi is psi-cornered.
     u = np.zeros((len(coords["lon_u"]), len(coords["lat_u"])))
     v = np.zeros((len(coords["lon_v"]), len(coords["lat_v"])))
-    u += -(phi_rho[1:, :] - phi_rho[:-1, :]) / (
-        EARTH_RADIUS * np.cos(coords["lat_rho"])[None, :] * dlon
+    cos_lat = np.cos(coords["lat_rho"])
+    cos_lat_safe = np.where(np.abs(cos_lat) > 1.0e-12, cos_lat, 1.0)
+    u += -(np.roll(phi_rho, -1, axis=0) - phi_rho) / (
+        EARTH_RADIUS * cos_lat_safe[None, :] * dlon
     )
+    u[:, [0, -1]] = 0.0
     u[:, 1:-1] += (psi_psi[:, 1:] - psi_psi[:, :-1]) / (EARTH_RADIUS * dlat)
     v += -(phi_rho[:, 1:] - phi_rho[:, :-1]) / (EARTH_RADIUS * dlat)
-    v[1:-1, :] += -(
-        psi_psi[1:, :] - psi_psi[:-1, :]
+    v[:, :] += -(
+        psi_psi - np.roll(psi_psi, 1, axis=0)
     ) / (
         EARTH_RADIUS
         * np.cos(coords["lat_psi"])[None, :]
@@ -157,11 +160,11 @@ def generate_fixture(
         for name, values, dims in (
             ("lon_rho", coords["lon_rho"], ("xi_rho",)),
             ("lat_rho", coords["lat_rho"], ("eta_rho",)),
-            ("lon_u", coords["lon_u"], ("xi_u",)),
+            ("lon_u", coords["lon_u"][:-1], ("xi_u",)),
             ("lat_u", coords["lat_u"], ("eta_u",)),
             ("lon_v", coords["lon_v"], ("xi_v",)),
             ("lat_v", coords["lat_v"], ("eta_v",)),
-            ("lon_psi", coords["lon_psi"], ("xi_psi",)),
+            ("lon_psi", coords["lon_psi"][:-1], ("xi_psi",)),
             ("lat_psi", coords["lat_psi"], ("eta_psi",)),
         ):
             variable = ds.createVariable(name, "f8", dims)
@@ -170,8 +173,8 @@ def generate_fixture(
 
         for name, values, dims, units in (
             ("phi_exact", fields["phi_rho"].T[None, ...], ("time", "eta_rho", "xi_rho"), "1"),
-            ("psi_exact", fields["psi_psi"].T[None, ...], ("time", "eta_psi", "xi_psi"), "1"),
-            ("u_eastward", fields["u"].T[None, ...], ("time", "eta_u", "xi_u"), "m s-1"),
+            ("psi_exact", fields["psi_psi"][:-1, :].T[None, ...], ("time", "eta_psi", "xi_psi"), "1"),
+            ("u_eastward", fields["u"][:-1, :].T[None, ...], ("time", "eta_u", "xi_u"), "m s-1"),
             ("v_northward", fields["v"].T[None, ...], ("time", "eta_v", "xi_v"), "m s-1"),
         ):
             variable = ds.createVariable(name, "f8", dims)
@@ -206,7 +209,7 @@ def generate_production_fixture(
             ds.createDimension("eta", ny)
             ds.createDimension("xi", nx)
             ds.createDimension("eta_u", ny)
-            ds.createDimension("xi_u", nx - 1)
+            ds.createDimension("xi_u", nx)
             ds.createDimension("eta_v", ny - 1)
             ds.createDimension("xi_v", nx)
             ds.createDimension("s_rho", 1)
@@ -214,6 +217,15 @@ def generate_production_fixture(
             for name, data in (("lon_rho", np.rad2deg(lon_rho).T), ("lat_rho", np.rad2deg(lat_rho).T)):
                 var = ds.createVariable(name, "f8", ("eta", "xi"))
                 var[:] = data
+                var.units = "degrees"
+            for name, values, dimension in (
+                ("lon_u", coords["lon_u"], "xi_u"),
+                ("lat_u", coords["lat_u"], "eta_u"),
+                ("lon_v", coords["lon_v"], "xi_v"),
+                ("lat_v", coords["lat_v"], "eta_v"),
+            ):
+                var = ds.createVariable(name, "f8", (dimension,))
+                var[:] = np.rad2deg(values)
                 var.units = "degrees"
             z_var = ds.createVariable("s_rho", "f8", ("s_rho",))
             z_var[:] = 0.0
@@ -286,6 +298,27 @@ def _diagnostics(u: np.ndarray, v: np.ndarray, lon: np.ndarray,
                  lat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Compute conservative flux divergence and circulation curl on a C-grid."""
     dlon = lon[1] - lon[0]
+    if u.shape[0] == len(lon) - 1:
+        # Legacy standalone C-grid layout: u has nx-1 zonal faces and v has
+        # nx meridional faces.  The standalone executable uses this layout.
+        lat_psi = 0.5 * (lat[:-1] + lat[1:])
+        lat_south = lat_psi[:-1]
+        lat_north = lat_psi[1:]
+        dy_cell = EARTH_RADIUS * (lat_north - lat_south)
+        dx_south = EARTH_RADIUS * np.cos(lat_south) * dlon
+        dx_north = EARTH_RADIUS * np.cos(lat_north) * dlon
+        cell_area = EARTH_RADIUS**2 * dlon * (np.sin(lat_north) - np.sin(lat_south))
+        divergence = ((u[1:, 1:-1] - u[:-1, 1:-1]) * dy_cell[None, :]
+                      + v[1:-1, 1:] * dx_north[None, :]
+                      - v[1:-1, :-1] * dx_south[None, :]) / cell_area[None, :]
+        dy_v = EARTH_RADIUS * (lat[1:] - lat[:-1])
+        dx_south_curl = EARTH_RADIUS * np.cos(lat[:-1]) * dlon
+        dx_north_curl = EARTH_RADIUS * np.cos(lat[1:]) * dlon
+        dual_area = EARTH_RADIUS**2 * dlon * (np.sin(lat[1:]) - np.sin(lat[:-1]))
+        curl = ((v[1:, :] - v[:-1, :]) * dy_v[None, :]
+                + u[:, :-1] * dx_south_curl[None, :]
+                - u[:, 1:] * dx_north_curl[None, :]) / dual_area[None, :]
+        return divergence, curl
     lat_psi = 0.5 * (lat[:-1] + lat[1:])
     # rho-cell divergence: sum physical face fluxes and divide by the exact
     # spherical cell area, matching calcCGridDivCurl in operators.F90.
@@ -296,9 +329,9 @@ def _diagnostics(u: np.ndarray, v: np.ndarray, lon: np.ndarray,
     dx_north = EARTH_RADIUS * np.cos(lat_north) * dlon
     cell_area = EARTH_RADIUS**2 * dlon * (np.sin(lat_north) - np.sin(lat_south))
     divergence = (
-        (u[1:, 1:-1] - u[:-1, 1:-1]) * dy_cell[None, :]
-        + v[1:-1, 1:] * dx_north[None, :]
-        - v[1:-1, :-1] * dx_south[None, :]
+        (u - np.roll(u, 1, axis=0))[:, 1:-1] * dy_cell[None, :]
+        + v[:, 1:] * dx_north[None, :]
+        - v[:, :-1] * dx_south[None, :]
     ) / cell_area[None, :]
 
     # psi-corner curl: circulation around each dual cell divided by its area.
@@ -307,7 +340,7 @@ def _diagnostics(u: np.ndarray, v: np.ndarray, lon: np.ndarray,
     dx_north_curl = EARTH_RADIUS * np.cos(lat[1:]) * dlon
     dual_area = EARTH_RADIUS**2 * dlon * (np.sin(lat[1:]) - np.sin(lat[:-1]))
     curl = (
-        (v[1:, :] - v[:-1, :]) * dy_v[None, :]
+        (np.roll(v, -1, axis=0) - v) * dy_v[None, :]
         + u[:, :-1] * dx_south_curl[None, :]
         - u[:, 1:] * dx_north_curl[None, :]
     ) / dual_area[None, :]
@@ -416,10 +449,13 @@ def verify_production_fixture(input_path: Path, output_path: Path, plot_dir: Pat
     # have no corresponding LSQR equations and are not a reconstruction
     # accuracy measure.
     if is_cgrid:
-        u_error = (u_reconstructed - u)[:, 1:-1]
-        v_error = (v_reconstructed - v)[1:-1, :]
-        u_reference = u[:, 1:-1]
-        v_reference = v[1:-1, :]
+            # Global C-grid u rows exactly at the poles are not part of the
+            # tangent-plane solve; retain all longitudes but exclude only
+            # those two singular latitude rows from reconstruction metrics.
+            u_error = (u_reconstructed - u)[:, 1:-1]
+            v_error = v_reconstructed - v
+            u_reference = u[:, 1:-1]
+            v_reference = v
     else:
         u_error = u_reconstructed - u
         v_error = v_reconstructed - v
@@ -498,10 +534,10 @@ def verify_production_fixture(input_path: Path, output_path: Path, plot_dir: Pat
 
         plot_dir.mkdir(parents=True, exist_ok=True)
         if is_cgrid:
-            u_lon, u_lat = lon[:-1], lat
+            u_lon, u_lat = lon, lat
             v_lon, v_lat = lon, lat[:-1]
-            div_lon, div_lat = lon[1:-1], lat[1:-1]
-            curl_lon, curl_lat = 0.5 * (lon[:-1] + lon[1:]), 0.5 * (lat[:-1] + lat[1:])
+            div_lon, div_lat = lon, lat[1:-1]
+            curl_lon, curl_lat = lon, 0.5 * (lat[:-1] + lat[1:])
         else:
             u_lon = v_lon = lon
             u_lat = v_lat = lat

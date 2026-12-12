@@ -1,36 +1,49 @@
-&input
-! Analytical Full Sphere Helmholtz Decomposition test.
-! Dimensions are inferred from input.nc; all available times and levels are read.
-InputPath = './input'                 ! Input directory relative to this namelist.
-grid_type = 'C'                       ! Input and output velocities are staggered.
-domain_type = 'global'                ! Periodic longitude and full spherical domain.
-coordinate_units = 'degrees'          ! lon_rho/lat_rho values are in degrees.
-longitude_name = 'lon_rho'            ! ROMS-style longitude coordinate.
-latitude_name = 'lat_rho'             ! ROMS-style latitude coordinate.
-longitude_u_name = 'longitude_u'      ! Unused for this A-grid test.
-latitude_u_name = 'latitude_u'        ! Unused for this A-grid test.
-longitude_v_name = 'longitude_v'      ! Unused for this A-grid test.
-latitude_v_name = 'latitude_v'        ! Unused for this A-grid test.
-num_of_files_to_read = 1              ! Number of entries in /fileList/.
-num_of_scalar2D_fields_to_read = 0    ! No scalar 2-D fields in this test.
-num_of_scalar3D_fields_to_read = 0    ! No scalar 3-D fields in this test.
-num_of_vector2D_fields_to_read = 1    ! One 2-D vector: u_eastward/v_northward.
-num_of_vector3D_fields_to_read = 0    ! No 3-D vector fields in this test.
-timevar_name = 'ocean_time'           ! Time coordinate variable in input.nc.
-vertdim_name = 's_rho'                ! Single vertical coordinate in input.nc.
-vertical_axis_type = 'sigma'          ! Vertical coordinate metadata type.
-do_land_fill = .false.                ! The analytic field has no missing/land values.
-do_helmholtz = .true.                 ! Run the production multigrid decomposition.
-do_filtering = .false.                ! Do not run coarse-graining in this test.
-verbose = .true.                       ! Print major production execution phases.
-ncoarse_levels = 3                     ! Multigrid hierarchy: factors 4, 2, and 1.
-max_iterations = 20000                 ! Match the standalone CG iteration limit.
-abs_tol = 1d-25                        ! Match the standalone absolute tolerance.
-rel_tol = 1d-13                        ! Match the standalone relative tolerance.
-div_tol = 1d8                          ! Match PETSc CG/GAMG's divergence threshold.
-nfilter = 1                            ! Required by the configuration interface.
-num_iti_laplace_smooth = 10           ! Unused because land filling is disabled.
-OutputPath = './output'               ! Decomposition output directory.
+&paths
+! Analytical full-sphere production test paths.
+InputPath  = './input'
+OutputPath = './output'
+/
+
+&grid
+grid_type        = 'C'          ! Staggered C-grid input and output.
+domain_type      = 'global'     ! Periodic longitude; full sphere.
+coordinate_units = 'degrees'
+longitude_name   = 'lon_rho'
+latitude_name    = 'lat_rho'
+/
+
+&fieldCounts
+num_of_files_to_read           = 1
+num_of_scalar2D_fields_to_read = 0
+num_of_scalar3D_fields_to_read = 0
+num_of_vector2D_fields_to_read = 1
+num_of_vector3D_fields_to_read = 0
+/
+
+&coordinates
+timevar_name       = 'ocean_time'
+vertdim_name       = 'level'     ! Output placeholder for 2-D fields.
+vertical_axis_type = 'none'
+/
+
+&operations
+do_land_fill = .false.
+do_helmholtz = .true.
+do_filtering = .false.
+verbose      = .true.
+/
+
+&solver
+ncoarse_levels = 3               ! Global periodic hierarchy: 4 -> 2 -> 1.
+max_iterations = 20000           ! CG/GAMG iteration limit.
+abs_tol        = 1d-25
+rel_tol        = 1d-13
+div_tol        = 1d8
+/
+
+&runtime
+nfilter               = 1         ! Required when filtering is off.
+num_iti_laplace_smooth = 10       ! Unused when land fill is disabled.
 /
 
 &fileList
@@ -44,15 +57,22 @@ list_filenames = 'input.nc'           ! Generated analytical input file.
 /
 
 &vector2DList
-list_vector2DX_fieldsNames = 'u_eastward'   ! Eastward component.
-list_vector2DY_fieldsNames = 'v_northward'  ! Northward component.
+! Vector components are paired by position: u_eastward <-> v_northward.
+list_vector2DX_fieldsNames = 'u_eastward'
+list_vector2DY_fieldsNames = 'v_northward'
+vector2DX_xcoord_names = 'lon_u'
+vector2DX_ycoord_names = 'lat_rho'
+vector2DX_zcoord_names = ''
+vector2DY_xcoord_names = 'lon_rho'
+vector2DY_ycoord_names = 'lat_v'
+vector2DY_zcoord_names = ''
 /
 
 &vector3DList
 /
 
 &coarseFactorList
-list_coarse_factor_levels = 4, 2, 1     ! Coarse-to-fine production hierarchy.
+list_coarse_factor_levels = 4, 2, 1      ! Coarse-to-fine hierarchy.
 /
 
 &filterLenList
@@ -60,8 +80,8 @@ list_filterLength = 1                   ! Required; filtering is disabled.
 /
 
 &fillList
-vector2DX_fill_method = 'constant'      ! Unused because land filling is disabled.
+vector2DX_fill_method = 'constant'      ! Unused because land fill is disabled.
 vector2DX_fill_value = 0.0
-vector2DY_fill_method = 'constant'      ! Unused because land filling is disabled.
+vector2DY_fill_method = 'constant'      ! Unused because land fill is disabled.
 vector2DY_fill_value = 0.0
 /

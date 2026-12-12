@@ -151,7 +151,20 @@ make MKMF=/path/to/mkmf LIST_PATHS=/path/to/list_paths
 ```
 
 The numerical workflow is controlled by the runtime namelist rather than
-compile-time feature flags. The canonical example is
+compile-time feature flags. The settings are split into separate Fortran
+namelist groups so related values can be edited independently:
+
+- `&paths`: input and output directories;
+- `&grid`: grid type, domain, units, and coordinate names;
+- `&fieldCounts`: numbers of scalar and vector fields;
+- `&coordinates`: time and vertical-coordinate metadata;
+- `&operations`: land filling, Helmholtz decomposition, filtering, and verbosity;
+- `&solver`: multigrid levels, tolerances, and iteration limits;
+- `&runtime`: filter count and land-fill smoothing iterations.
+
+The field-specific groups (`&fileList`, `&scalar2DList`, `&scalar3DList`,
+`&vector2DList`, `&vector3DList`, `&coarseFactorList`, `&filterLenList`, and
+`&fillList`) follow these runtime groups. The canonical example is
 `tests/flowsieve.in`:
 
 ```bash

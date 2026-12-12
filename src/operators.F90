@@ -364,8 +364,8 @@ module operators
 
     subroutine calcCGridDivCurl(uvel, vvel, lon, lat, horzDiv, vertCurl)
         ! Compute conservative divergence and circulation curl on a spherical
-        ! Arakawa C grid.  uvel is (nx-1,ny), vvel is (nx,ny-1).  Divergence
-        ! is returned at interior rho cells and curl at psi corners.
+        ! Arakawa C grid.  For a global grid, uvel and vvel both contain nx
+        ! longitude faces and the east-west seam is wrapped periodically.
         real(kind=real_kind), intent(in) :: uvel(:,:), vvel(:,:), lon(:), lat(:)
         real(kind=real_kind), allocatable, intent(out) :: horzDiv(:,:), vertCurl(:,:)
         integer :: nx, ny, i, j
@@ -375,14 +375,14 @@ module operators
 
         nx = size(lon)
         ny = size(lat)
-        if (size(uvel,1) /= nx-1 .or. size(uvel,2) /= ny .or. &
+        if (size(uvel,1) /= nx .or. size(uvel,2) /= ny .or. &
             size(vvel,1) /= nx .or. size(vvel,2) /= ny-1) then
             error stop 'calcCGridDivCurl: inconsistent C-grid dimensions'
         endif
 
         dlon = lon(2)-lon(1)
         dlat = lat(2)-lat(1)
-        allocate(horzDiv(nx-2,ny-2), vertCurl(nx-1,ny-1))
+        allocate(horzDiv(nx,ny-2), vertCurl(nx,ny-1))
 
         ! rho-cell flux divergence: total face flux divided by exact
         ! spherical cell area.
@@ -393,8 +393,8 @@ module operators
             dxSouth = real(radius,real_kind)*cos(latSouth)*dlon
             dxNorth = real(radius,real_kind)*cos(latNorth)*dlon
             area = real(radius,real_kind)**2 * dlon * (sin(latNorth)-sin(latSouth))
-            do i=2,nx-1
-                horzDiv(i-1,j-1) = ((uvel(i,j)-uvel(i-1,j))*dyCell + &
+            do i=1,nx
+                horzDiv(i,j-1) = ((uvel(i,j)-uvel(mod(i-2+nx,nx)+1,j))*dyCell + &
                     vvel(i,j)*dxNorth - vvel(i,j-1)*dxSouth) / area
             enddo
         enddo
@@ -402,11 +402,11 @@ module operators
         ! psi-corner circulation curl divided by the exact dual-cell area.
         do j=1,ny-1
             dyV = real(radius,real_kind)*(lat(j+1)-lat(j))
-            do i=1,nx-1
+            do i=1,nx
                 dxSouthCurl = real(radius,real_kind)*cos(lat(j))*dlon
                 dxNorthCurl = real(radius,real_kind)*cos(lat(j+1))*dlon
                 area = real(radius,real_kind)**2 * dlon * (sin(lat(j+1))-sin(lat(j)))
-                vertCurl(i,j) = ((vvel(i+1,j)-vvel(i,j))*dyV + &
+                vertCurl(i,j) = ((vvel(mod(i,nx)+1,j)-vvel(i,j))*dyV + &
                     uvel(i,j)*dxSouthCurl - uvel(i,j+1)*dxNorthCurl) / area
             enddo
         enddo
@@ -502,17 +502,21 @@ module operators
         ! Potentials are solved on the staggered C grid.  Reconstruct face
         ! velocities first, then average them back to the original A-grid
         ! locations for production output and filtering.
-        allocate(cpol_u(nx-1,ny), ctor_u(nx-1,ny), cpol_v(nx,ny-1), ctor_v(nx,ny-1))
+        allocate(cpol_u(nx,ny), ctor_u(nx,ny), cpol_v(nx,ny-1), ctor_v(nx,ny-1))
         cpol_u = 0.0_real_kind; ctor_u = 0.0_real_kind
         cpol_v = 0.0_real_kind; ctor_v = 0.0_real_kind
         do j=1,ny
-            do i=1,nx-1
+            do i=1,nx
                 if (trim(adjustl(config%grid_type)) == 'C') then
                     dx_face = real(radius,real_kind)*cos(lat(i,j))*dlon
                 else
                     dx_face = 0.5_real_kind*(centerDX(i,j)+centerDX(i+1,j))
                 endif
-                cpol_u(i,j) = -(phi(i+1,j)-phi(i,j))/dx_face
+                if (abs(dx_face) > 1.0e-8_real_kind) then
+                    cpol_u(i,j) = -(phi(mod(i,nx)+1,j)-phi(i,j))/dx_face
+                else
+                    cpol_u(i,j) = 0.0_real_kind
+                endif
                 if (j > 1 .and. j < ny) then
                     if (trim(adjustl(config%grid_type)) == 'C') then
                         dy_face = real(radius,real_kind)*dlat
@@ -530,8 +534,10 @@ module operators
                 else
                     dy_face = 0.5_real_kind*(centerDy(i,j)+centerDy(i,j+1))
                 endif
+                ! Standalone C-grid convention:
+                ! v = -d(phi)/dy - d(psi)/dx.
                 cpol_v(i,j) = -(phi(i,j+1)-phi(i,j))/dy_face
-                if (i > 1 .and. i < nx) then
+                if (i >= 1 .and. i <= nx) then
                     if (trim(adjustl(config%grid_type)) == 'C') then
                         ! Match the standalone C-grid reconstruction: v is
                         ! located at the latitude halfway between rho rows.
@@ -540,16 +546,14 @@ module operators
                     else
                         dx_face = 0.5_real_kind*(centerDX(i-1,j)+centerDX(i,j))
                     endif
-                    ctor_v(i,j) = -(psi(i,j)-psi(i-1,j))/dx_face
+                    ctor_v(i,j) = -(psi(i,j)-psi(mod(i-2+nx,nx)+1,j))/dx_face
                 endif
             end do
         end do
         do j=1,ny
-            polUvel(1,j) = cpol_u(1,j); torUvel(1,j) = ctor_u(1,j)
-            polUvel(nx,j) = cpol_u(nx-1,j); torUvel(nx,j) = ctor_u(nx-1,j)
-            do i=2,nx-1
-                polUvel(i,j) = 0.5_real_kind*(cpol_u(i-1,j)+cpol_u(i,j))
-                torUvel(i,j) = 0.5_real_kind*(ctor_u(i-1,j)+ctor_u(i,j))
+            do i=1,nx
+                polUvel(i,j) = 0.5_real_kind*(cpol_u(mod(i-2+nx,nx)+1,j)+cpol_u(i,j))
+                torUvel(i,j) = 0.5_real_kind*(ctor_u(mod(i-2+nx,nx)+1,j)+ctor_u(i,j))
             end do
         end do
         do i=1,nx
@@ -560,12 +564,44 @@ module operators
                 torVvel(i,j) = 0.5_real_kind*(ctor_v(i,j-1)+ctor_v(i,j))
             end do
         end do
+
+        ! The east/north basis is singular at the exact geographic poles.
+        ! A global A-grid nevertheless contains one longitude row there, so
+        ! no unique finite longitudinal derivative can be recovered from the
+        ! potentials.  Do not divide by cos(latitude) at those rows.  Preserve
+        ! the input values in the curl-free part and set the divergence-free
+        ! part to zero; the pole rows are excluded from the conservative
+        ! interior divergence/curl stencil.
+        if (trim(adjustl(config%domain_type)) == 'global' .and. &
+            trim(adjustl(config%grid_type)) /= 'C') then
+            polUvel(:,1)  = targetU(:,1)
+            torUvel(:,1)  = 0.0_real_kind
+            polUvel(:,ny) = targetU(:,ny)
+            torUvel(:,ny) = 0.0_real_kind
+            polVvel(:,1)  = targetV(:,1)
+            torVvel(:,1)  = 0.0_real_kind
+            polVvel(:,ny) = targetV(:,ny)
+            torVvel(:,ny) = 0.0_real_kind
+            if (ny > 3) then
+                polVvel(:,2)    = targetV(:,2)
+                torVvel(:,2)    = 0.0_real_kind
+                polVvel(:,ny-1) = targetV(:,ny-1)
+                torVvel(:,ny-1) = 0.0_real_kind
+            endif
+        endif
         if (trim(adjustl(config%grid_type)) == 'C') then
             ! Preserve native C-grid placement for C-grid input/output.
             polUvel = 0.0_real_kind; torUvel = 0.0_real_kind
             polVvel = 0.0_real_kind; torVvel = 0.0_real_kind
-            polUvel(1:nx-1,:) = cpol_u; torUvel(1:nx-1,:) = ctor_u
+            polUvel(1:nx,:) = cpol_u; torUvel(1:nx,:) = ctor_u
             polVvel(:,1:ny-1) = cpol_v; torVvel(:,1:ny-1) = ctor_v
+
+            if (trim(adjustl(config%domain_type)) == 'global') then
+                ! Eastward velocity is undefined at the exact poles; the
+                ! matrix constrains its longitude derivative to zero there.
+                polUvel(:,1) = 0.0_real_kind; torUvel(:,1) = 0.0_real_kind
+                polUvel(:,ny) = 0.0_real_kind; torUvel(:,ny) = 0.0_real_kind
+            endif
 
             ! The standalone formulation leaves the unconstrained outer
             ! face rows untouched.  They are not part of the LSQR system and
