@@ -510,6 +510,33 @@ module read_write
         att_names(2) = 'long_name'
         att_values(2) = 'ROMS vertical co-ordinate(s-rho), 0 at surface -1 at bottom'
         call defineVariables(file_id, z_dimname, DOUBLE_TYPE, (/zdim_id/), zvar_id, att_names, att_values )
+
+        ! Preserve the horizontal coordinates in the output file.  The
+        ! coordinate names and whether they are one- or two-dimensional are
+        ! inherited from the input configuration.
+        att_names(1) = 'units'
+        att_values(1) = trim(adjustl(config%longitude_units_attr))
+        att_names(2) = 'long_name'
+        att_values(2) = trim(adjustl(config%longitude_long_name_attr))
+        if (config%longitude_is_2d) then
+            call defineVariables(file_id, trim(adjustl(config%longitude_name)), DOUBLE_TYPE, &
+                                 (/xdim_id, ydim_id/), lonvar_id, att_names, att_values)
+        else
+            call defineVariables(file_id, trim(adjustl(config%longitude_name)), DOUBLE_TYPE, &
+                                 (/xdim_id/), lonvar_id, att_names, att_values)
+        endif
+
+        att_names(1) = 'units'
+        att_values(1) = trim(adjustl(config%latitude_units_attr))
+        att_names(2) = 'long_name'
+        att_values(2) = trim(adjustl(config%latitude_long_name_attr))
+        if (config%latitude_is_2d) then
+            call defineVariables(file_id, trim(adjustl(config%latitude_name)), DOUBLE_TYPE, &
+                                 (/xdim_id, ydim_id/), latvar_id, att_names, att_values)
+        else
+            call defineVariables(file_id, trim(adjustl(config%latitude_name)), DOUBLE_TYPE, &
+                                 (/ydim_id/), latvar_id, att_names, att_values)
+        endif
     
     
         coords_2d(1)=xdim_id
@@ -624,6 +651,31 @@ module read_write
                  start = (/1/), &
                  count = (/1/))
         if(ncerr /= nf90_noerr) call handle_err(ncerr, 'time co-ordinate vals')
+
+        if (trim(adjustl(config%coordinate_units)) == 'degrees') then
+            if (config%longitude_is_2d) then
+                ncerr = nf90_put_var(file_id, lonvar_id, grid_lon * 180.0_real_kind / acos(-1.0_real_kind))
+            else
+                ncerr = nf90_put_var(file_id, lonvar_id, grid_lon(:,1) * 180.0_real_kind / acos(-1.0_real_kind))
+            endif
+            if (config%latitude_is_2d) then
+                ncerr = nf90_put_var(file_id, latvar_id, grid_lat * 180.0_real_kind / acos(-1.0_real_kind))
+            else
+                ncerr = nf90_put_var(file_id, latvar_id, grid_lat(1,:) * 180.0_real_kind / acos(-1.0_real_kind))
+            endif
+        else
+            if (config%longitude_is_2d) then
+                ncerr = nf90_put_var(file_id, lonvar_id, grid_lon)
+            else
+                ncerr = nf90_put_var(file_id, lonvar_id, grid_lon(:,1))
+            endif
+            if (config%latitude_is_2d) then
+                ncerr = nf90_put_var(file_id, latvar_id, grid_lat)
+            else
+                ncerr = nf90_put_var(file_id, latvar_id, grid_lat(1,:))
+            endif
+        endif
+        if(ncerr /= nf90_noerr) call handle_err(ncerr, 'writing horizontal coordinate values')
 
 
         ! Start writing variables
@@ -769,6 +821,31 @@ module read_write
         att_names(2) = 'long_name'
         att_values(2) = 'ROMS vertical co-ordinate(s-rho), 0 at surface -1 at bottom'
         call defineVariables(file_id, z_dimname, DOUBLE_TYPE, (/zdim_id/), zvar_id, att_names, att_values )
+
+        ! Preserve the horizontal coordinates in the decomposition output.
+        att_names(1) = 'units'
+        att_values(1) = trim(adjustl(config%longitude_units_attr))
+        att_names(2) = 'long_name'
+        att_values(2) = trim(adjustl(config%longitude_long_name_attr))
+        if (config%longitude_is_2d) then
+            call defineVariables(file_id, trim(adjustl(config%longitude_name)), DOUBLE_TYPE, &
+                                 (/xdim_id, ydim_id/), lonvar_id, att_names, att_values)
+        else
+            call defineVariables(file_id, trim(adjustl(config%longitude_name)), DOUBLE_TYPE, &
+                                 (/xdim_id/), lonvar_id, att_names, att_values)
+        endif
+
+        att_names(1) = 'units'
+        att_values(1) = trim(adjustl(config%latitude_units_attr))
+        att_names(2) = 'long_name'
+        att_values(2) = trim(adjustl(config%latitude_long_name_attr))
+        if (config%latitude_is_2d) then
+            call defineVariables(file_id, trim(adjustl(config%latitude_name)), DOUBLE_TYPE, &
+                                 (/xdim_id, ydim_id/), latvar_id, att_names, att_values)
+        else
+            call defineVariables(file_id, trim(adjustl(config%latitude_name)), DOUBLE_TYPE, &
+                                 (/ydim_id/), latvar_id, att_names, att_values)
+        endif
     
     
         coords_2d(1)=xdim_id
@@ -924,6 +1001,31 @@ module read_write
                  start = (/1/), &
                  count = (/1/))
         if(ncerr /= nf90_noerr) call handle_err(ncerr, 'time co-ordinate vals')
+
+        if (trim(adjustl(config%coordinate_units)) == 'degrees') then
+            if (config%longitude_is_2d) then
+                ncerr = nf90_put_var(file_id, lonvar_id, grid_lon * 180.0_real_kind / acos(-1.0_real_kind))
+            else
+                ncerr = nf90_put_var(file_id, lonvar_id, grid_lon(:,1) * 180.0_real_kind / acos(-1.0_real_kind))
+            endif
+            if (config%latitude_is_2d) then
+                ncerr = nf90_put_var(file_id, latvar_id, grid_lat * 180.0_real_kind / acos(-1.0_real_kind))
+            else
+                ncerr = nf90_put_var(file_id, latvar_id, grid_lat(1,:) * 180.0_real_kind / acos(-1.0_real_kind))
+            endif
+        else
+            if (config%longitude_is_2d) then
+                ncerr = nf90_put_var(file_id, lonvar_id, grid_lon)
+            else
+                ncerr = nf90_put_var(file_id, lonvar_id, grid_lon(:,1))
+            endif
+            if (config%latitude_is_2d) then
+                ncerr = nf90_put_var(file_id, latvar_id, grid_lat)
+            else
+                ncerr = nf90_put_var(file_id, latvar_id, grid_lat(1,:))
+            endif
+        endif
+        if(ncerr /= nf90_noerr) call handle_err(ncerr, 'writing horizontal coordinate values')
 
         ! Start writing variables
         var_index = 1
