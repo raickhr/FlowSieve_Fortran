@@ -40,8 +40,6 @@ module gridModule
             call MPI_BCAST(nyu, 1, MPI_INTEGER , MASTER, MPI_COMM_WORLD, i_err)
             call MPI_BCAST(nzu, 1, MPI_INTEGER , MASTER, MPI_COMM_WORLD, i_err)
     
-            call MPI_Barrier(MPI_COMM_WORLD, i_err)
-
             allocate(grid_dx(nxu, nyu), grid_dy(nxu, nyu), &
                 &   grid_lat(nxu, nyu), grid_lon(nxu, nyu), &
                 &   grid_cell_area(nxu, nyu), grid_coriolis(nxu, nyu), &
@@ -56,8 +54,8 @@ module gridModule
 
         subroutine broadCastGridVars()
             ! Broadcast dimensions and grid geometry from the master rank.
-            call MPI_Barrier(MPI_COMM_WORLD, i_err)
-
+            ! Each MPI_BCAST is already collective; explicit barriers before
+            ! and after the sequence only add synchronization latency.
             call MPI_BCAST(grid_dx, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
             call MPI_BCAST(grid_dy, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
             call MPI_BCAST(grid_lat, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
@@ -67,8 +65,6 @@ module gridModule
             call MPI_BCAST(grid_depth, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
             call MPI_BCAST(grid_coriolis, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
             call MPI_BCAST(latitude_reversed, 1, MPI_LOGICAL, MASTER, MPI_COMM_WORLD, i_err)
-    
-            call MPI_Barrier(MPI_COMM_WORLD, i_err)
         end subroutine
 
         subroutine deallocate_gridVars()

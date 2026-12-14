@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Run this test from any directory.  Optional overrides include NX, NY, M, N,
 # MPI_NPROCS, MPIEXEC, MPIEXEC_PATH, PYTHON, TEST_DIR, FLOWSEIVE_EXE,
-# CONDA_ENV, and CONDA_INIT_SCRIPT.
+# CONDA_ENV, CONDA_INIT_SCRIPT, and MPI_OUTPUT.
 ROOT_DIR=$(cd "$(dirname "$0")/../../.." && pwd)
 TEST_DIR=${TEST_DIR:-$(cd "$(dirname "$0")" && pwd)}
 PYTHON_SCRIPT="$ROOT_DIR/tests/analytical_vel_Helmholtz_decomp_test/analytical_full_sphere_helmholtz_test.py"
@@ -20,6 +20,7 @@ NY=${NY:-128}
 M=${M:-3}
 N=${N:-5}
 GRID_TYPE=${GRID_TYPE:-C}
+MPI_OUTPUT=${MPI_OUTPUT:-$TEST_DIR/flowsieve_mpi.out}
 
 activate_python_environment() {
     if [[ -f "$CONDA_INIT_SCRIPT" ]]; then
@@ -87,7 +88,9 @@ fi
 (cd "$TEST_DIR" && \
     "$MPIEXEC_PATH" -n "$MPI_NPROCS" "$FLOWSEIVE_EXE" \
     $PETSC_OPTIONS \
-    < flowsieve.in)
+    < flowsieve.in) 2>&1 | tee "$MPI_OUTPUT"
+
+echo "MPI output log: $MPI_OUTPUT"
 
 echo "[3/4] Reactivating $CONDA_ENV for verification"
 activate_python_environment

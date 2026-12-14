@@ -242,6 +242,11 @@ module multiGridHelmHoltz
 
         subroutine delMultiGrid()
             ! Destroy all multigrid levels. PETSc is finalized at program exit.
+            integer :: i
+            do i = 1, size(multiGridMats)
+                call multiGridMats(i)%delMat()
+            end do
+            deallocate(multiGridMats)
             deallocate(multiGrid, factorList)
         end subroutine
 

@@ -26,6 +26,7 @@ module helmHoltzDecomp
         Vec :: y_globalOnZero
         Vec :: y_local
         Vec :: normal_rhs
+        KSP :: ksp
 
         integer :: nx
         integer :: ny
@@ -1061,10 +1062,15 @@ contains
         end do
         call MatAssemblyBegin(self%A, MAT_FINAL_ASSEMBLY, ierr)
         call MatAssemblyEnd(self%A, MAT_FINAL_ASSEMBLY, ierr)
+        if (config%verbose .and. rank == 0) write(*,'(A,F10.3,A)') &
+            'PROFILE rectangular matrix assembly: ', MPI_Wtime()-t_assembly, ' s'
 
         ! Build a square column-space operator so PETSc GAMG can be used.
+        t_assembly = MPI_Wtime()
         call MatTransposeMatMult(self%A, self%A, MAT_INITIAL_MATRIX, PETSC_DEFAULT_REAL, self%normalA, ierr)
         if (ierr /= 0) error stop 'MatTransposeMatMult failed'
+        if (config%verbose .and. rank == 0) write(*,'(A,F10.3,A)') &
+            'PROFILE normal operator construction: ', MPI_Wtime()-t_assembly, ' s'
 
         call VecCreate(PETSC_COMM_WORLD, self%x_local, ierr)
         call VecSetSizes(self%x_local, PETSC_DECIDE, n_cols, ierr)
@@ -1076,7 +1082,25 @@ contains
         call VecSet(self%y_local, 0.0d0, ierr)
         call VecDuplicate(self%x_local, self%normal_rhs, ierr)
         if (ierr /= 0) error stop 'VecDuplicate normal RHS failed'
-        if (config%verbose .and. rank == 0) write(*,'(A,F10.3,A)') 'PROFILE matrix assembly: ', MPI_Wtime()-t_assembly, ' s'
+
+        ! The matrix is unchanged between vector solves.  Create the KSP once
+        ! and reuse its GAMG hierarchy for every RHS at this grid level.
+        call KSPCreate(PETSC_COMM_WORLD, self%ksp, ierr)
+        if (ierr /= 0) error stop 'KSPCreate failed'
+        call KSPSetOperators(self%ksp, self%normalA, self%normalA, ierr)
+        if (ierr /= 0) error stop 'KSPSetOperators failed'
+        call KSPSetType(self%ksp, KSPCG, ierr)
+        if (ierr /= 0) error stop 'KSPSetType failed'
+        block
+            PC :: pc
+            call KSPGetPC(self%ksp, pc, ierr)
+            if (ierr /= 0) error stop 'KSPGetPC failed'
+            call PCSetType(pc, PCGAMG, ierr)
+            if (ierr /= 0) error stop 'PCSetType failed'
+        end block
+        call KSPSetFromOptions(self%ksp, ierr)
+        if (ierr /= 0) error stop 'KSPSetFromOptions failed'
+
         if (config%verbose .and. rank == 0) write(*,*) 'TRACE: C-grid RHS vector setup start'
     end subroutine set_mat_cgrid
 
@@ -1240,7 +1264,10 @@ contains
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
         real(kind=real_kind), intent(in) :: phi(:,:), psi(:,:)
-        call VecSet(self%x_local, 0.0d0, ierr)
+        ! Preserve the interpolated coarse-grid solution as the initial guess.
+        ! Previously this routine discarded phi/psi and left a zero vector,
+        ! despite solve_system requesting a nonzero initial guess.
+        call set_lhs_cgrid(self, nx, ny, phi, psi)
     end subroutine reset_lhs_cgrid
 
     subroutine get_lhsOnZero_cgrid(self, nx, ny, phi, psi)
@@ -1285,6 +1312,7 @@ contains
         call VecDestroy(self%x_local, ierr)
         call VecDestroy(self%y_local, ierr)
         call VecDestroy(self%normal_rhs, ierr)
+        call KSPDestroy(self%ksp, ierr)
     end subroutine del_mat_cgrid
 
     !=======================================================================
@@ -1312,9 +1340,6 @@ contains
         PetscInt :: its
         real(kind=dbl_kind) :: t_solve
 
-        KSP :: ksp
-        PC :: pc
-
         rel_tol = real(relTol, kind=kind(rel_tol))
         abs_tol = real(absTol, kind=kind(abs_tol))
         ! PETSc's third KSP tolerance is a divergence threshold, not the
@@ -1325,40 +1350,22 @@ contains
 
         max_iter = int(maxIter, kind=kind(max_iter))
 
-        call KSPCreate(PETSC_COMM_WORLD, ksp, ierr)
-        if (ierr /= 0) error stop "KSPCreate failed"
-
-        call KSPSetOperators(ksp, self%normalA, self%normalA, ierr)
-        if (ierr /= 0) error stop "KSPSetOperators failed"
-
-        call KSPSetType(ksp, KSPCG, ierr)
-        if (ierr /= 0) error stop "KSPSetType failed"
-
-        call KSPGetPC(ksp, pc, ierr)
-        if (ierr /= 0) error stop "KSPGetPC failed"
-        call PCSetType(pc, PCGAMG, ierr)
-        if (ierr /= 0) error stop "PCSetType failed"
-
         ! Use the coarse-grid/interpolated solution supplied by setLHS.
-        call KSPSetInitialGuessNonzero(ksp, PETSC_TRUE, ierr)
+        call KSPSetInitialGuessNonzero(self%ksp, PETSC_TRUE, ierr)
         if (ierr /= 0) error stop "KSPSetInitialGuessNonzero failed"
 
         call KSPSetTolerances( &
-            ksp, &
+            self%ksp, &
             rel_tol, abs_tol, div_tol, max_iter, &
             ierr)
         if (ierr /= 0) error stop "KSPSetTolerances failed"
-
-        ! Allow command-line PETSc options to override the settings above.
-        call KSPSetFromOptions(ksp, ierr)
-        if (ierr /= 0) error stop "KSPSetFromOptions failed"
 
         if (rank == 0) then
             write(*,*) "Now solving the GAMG-preconditioned normal equations"
         end if
 
         t_solve = MPI_Wtime()
-        call KSPSolve(ksp, self%normal_rhs, self%x_local, ierr)
+        call KSPSolve(self%ksp, self%normal_rhs, self%x_local, ierr)
         if (ierr /= 0) error stop "KSPSolve failed"
 
         call VecNorm( &
@@ -1366,12 +1373,10 @@ contains
         if (ierr /= 0) error stop "VecNorm failed"
 
         if (rank == 0) then
-            call KSPGetIterationNumber(ksp, its, ierr)
+            call KSPGetIterationNumber(self%ksp, its, ierr)
             write(*,*) "Solution vector 2-norm:", solution_norm, " iterations=", its
             if (config%verbose) write(*,'(A,F10.3,A)') 'PROFILE CG/GAMG solve: ', MPI_Wtime()-t_solve, ' s'
         end if
-
-        call KSPDestroy(ksp, ierr)
 
     end subroutine solve_system
 
