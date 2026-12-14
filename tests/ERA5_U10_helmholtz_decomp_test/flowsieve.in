@@ -36,7 +36,7 @@ verbose      = .true.
 ncoarse_levels = 3               ! Production hierarchy: 4, 2, 1.
 max_iterations = 20000
 abs_tol        = 1d-15
-rel_tol        = 1d-6
+rel_tol        = 1d-8
 div_tol        = 1d5
 /
 
