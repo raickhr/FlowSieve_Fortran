@@ -478,138 +478,103 @@ module operators
         torVvel = -gradX_psi
     end subroutine
 
-    subroutine getPolTorVelFD(psi, phi, centerDX, centerDy, lat, targetU, targetV, polUvel, torUvel, polVvel, torVvel)
-        ! Recover poloidal and toroidal velocities with finite differences.
-        real(kind=real_kind), intent(in), dimension(:,:) :: psi, phi, centerDX, centerDy, lat, targetU, targetV
-        real(kind=real_kind), intent(out), dimension(:,:) :: polUvel, torUvel, polVvel, torVvel
+    subroutine getPolTorVelFD(psi, phi, centerDX, centerDy, lat, targetU, targetV, polUvel, torUvel, polVvel, torVvel, mask)
+        use interpolation, only: midpoints
+        real(real_kind), intent(in) :: psi(:,:), phi(:,:), centerDX(:,:), centerDy(:,:), lat(:,:), targetU(:,:), targetV(:,:)
+        real(real_kind), intent(in) :: mask(:,:)
+        real(real_kind), intent(out) :: polUvel(:,:), torUvel(:,:), polVvel(:,:), torVvel(:,:)
+        real(real_kind), allocatable :: cpol_u(:,:), ctor_u(:,:), cpol_v(:,:), ctor_v(:,:)
+        logical, allocatable :: wet_face(:)
+        logical :: periodic
+        integer :: nx, ny, i, j, ip, im, nu, order
+        real(real_kind) :: dx_face, dy_face, dlon, dlat
 
-        real(kind=real_kind), allocatable, dimension(:,:) :: cpol_u, ctor_u, cpol_v, ctor_v
-        integer :: arrShape(2), nx, ny, i, j
-        real(kind=real_kind) :: dx_face, dy_face, dlon, dlat, cosp
+        nx = size(phi,1)
+        ny = size(phi,2)
+        periodic = config%domain_type == 'global'
+        order = config%velocity_interpolation_order
+        nu = merge(nx,nx-1,periodic)
+        dlon = 2*acos(-1.0_real_kind)/nx
+        dlat = sum(lat(1,2:ny)-lat(1,1:ny-1))/(ny-1)
 
-        arrShape = shape(psi)
-        nx = arrShape(1)
-        ny = arrShape(2)
-
-        if (trim(adjustl(config%grid_type)) == 'C') then
-            ! Use exactly the metrics used when assembling the standalone
-            ! C-grid face equations.  The A-grid center metrics are only
-            ! appropriate for the interpolation path.
-            dlon = 2.0_real_kind*acos(-1.0_real_kind) / real(nx,real_kind)
-            dlat = sum(lat(1,2:ny)-lat(1,1:ny-1)) / real(max(1,ny-1),real_kind)
-        endif
-
-        ! Potentials are solved on the staggered C grid.  Reconstruct face
-        ! velocities first, then average them back to the original A-grid
-        ! locations for production output and filtering.
-        allocate(cpol_u(nx,ny), ctor_u(nx,ny), cpol_v(nx,ny-1), ctor_v(nx,ny-1))
-        cpol_u = 0.0_real_kind; ctor_u = 0.0_real_kind
-        cpol_v = 0.0_real_kind; ctor_v = 0.0_real_kind
-        do j=1,ny
-            do i=1,nx
-                if (trim(adjustl(config%grid_type)) == 'C') then
-                    dx_face = real(radius,real_kind)*cos(lat(i,j))*dlon
+        ! Differentiate at the same faces and with the same metrics as the
+        ! C-grid system, regardless of the requested output placement.
+        allocate(cpol_u(nu,ny), ctor_u(nu,ny), cpol_v(nx,ny-1), ctor_v(nx,ny-1))
+        cpol_u = 0
+        ctor_u = 0
+        ctor_v = 0
+        do j = 2, ny-1
+            do i = 1, nu
+                ip = mod(i,nx)+1
+                if (periodic) then
+                    dx_face = radius*cos(lat(i,j))*dlon
+                    dy_face = radius*dlat
                 else
-                    dx_face = 0.5_real_kind*(centerDX(i,j)+centerDX(i+1,j))
+                    dx_face = 0.5_real_kind*(centerDX(i,j)+centerDX(ip,j))
+                    dy_face = 0.5_real_kind*(centerDy(i,j-1)+centerDy(i,j))
                 endif
-                if (abs(dx_face) > 1.0e-8_real_kind) then
-                    cpol_u(i,j) = -(phi(mod(i,nx)+1,j)-phi(i,j))/dx_face
-                else
-                    cpol_u(i,j) = 0.0_real_kind
-                endif
-                if (j > 1 .and. j < ny) then
-                    if (trim(adjustl(config%grid_type)) == 'C') then
-                        dy_face = real(radius,real_kind)*dlat
-                    else
-                        dy_face = 0.5_real_kind*(centerDy(i,j-1)+centerDy(i,j))
-                    endif
-                    ctor_u(i,j) = (psi(i,j)-psi(i,j-1))/dy_face
-                endif
+                cpol_u(i,j) = -(phi(ip,j)-phi(i,j))/dx_face
+                ctor_u(i,j) = (psi(i,j)-psi(i,j-1))/dy_face
             end do
         end do
-        do j=1,ny-1
-            do i=1,nx
-                if (trim(adjustl(config%grid_type)) == 'C') then
-                    dy_face = real(radius,real_kind)*dlat
+        do j = 1, ny-1
+            do i = 1, nx
+                if (periodic) then
+                    dx_face = radius*cos(0.5_real_kind*(lat(i,j)+lat(i,j+1)))*dlon
+                    dy_face = radius*dlat
                 else
+                    dx_face = 0.5_real_kind*(centerDX(i,j)+centerDX(i,j+1))
                     dy_face = 0.5_real_kind*(centerDy(i,j)+centerDy(i,j+1))
                 endif
-                ! Standalone C-grid convention:
-                ! v = -d(phi)/dy - d(psi)/dx.
                 cpol_v(i,j) = -(phi(i,j+1)-phi(i,j))/dy_face
-                if (i >= 1 .and. i <= nx) then
-                    if (trim(adjustl(config%grid_type)) == 'C') then
-                        ! Match the standalone C-grid reconstruction: v is
-                        ! located at the latitude halfway between rho rows.
-                        cosp = cos(0.5_real_kind*(lat(i,j)+lat(i,j+1)))
-                        dx_face = real(radius,real_kind)*cosp*dlon
-                    else
-                        dx_face = 0.5_real_kind*(centerDX(i-1,j)+centerDX(i,j))
-                    endif
-                    ctor_v(i,j) = -(psi(i,j)-psi(mod(i-2+nx,nx)+1,j))/dx_face
-                endif
-            end do
-        end do
-        do j=1,ny
-            do i=1,nx
-                polUvel(i,j) = 0.5_real_kind*(cpol_u(mod(i-2+nx,nx)+1,j)+cpol_u(i,j))
-                torUvel(i,j) = 0.5_real_kind*(ctor_u(mod(i-2+nx,nx)+1,j)+ctor_u(i,j))
-            end do
-        end do
-        do i=1,nx
-            polVvel(i,1) = cpol_v(i,1); torVvel(i,1) = ctor_v(i,1)
-            polVvel(i,ny) = cpol_v(i,ny-1); torVvel(i,ny) = ctor_v(i,ny-1)
-            do j=2,ny-1
-                polVvel(i,j) = 0.5_real_kind*(cpol_v(i,j-1)+cpol_v(i,j))
-                torVvel(i,j) = 0.5_real_kind*(ctor_v(i,j-1)+ctor_v(i,j))
+                if (.not. periodic .and. (i == 1 .or. i == nx)) cycle
+                im = modulo(i-2,nx)+1
+                ctor_v(i,j) = -(psi(i,j)-psi(im,j))/dx_face
             end do
         end do
 
-        ! The east/north basis is singular at the exact geographic poles.
-        ! A global A-grid nevertheless contains one longitude row there, so
-        ! no unique finite longitudinal derivative can be recovered from the
-        ! potentials.  Do not divide by cos(latitude) at those rows.  Preserve
-        ! the input values in the curl-free part and set the divergence-free
-        ! part to zero; the pole rows are excluded from the conservative
-        ! interior divergence/curl stencil.
-        if (trim(adjustl(config%domain_type)) == 'global' .and. &
-            trim(adjustl(config%grid_type)) /= 'C') then
-            polUvel(:,1)  = targetU(:,1)
-            torUvel(:,1)  = 0.0_real_kind
-            polUvel(:,ny) = targetU(:,ny)
-            torUvel(:,ny) = 0.0_real_kind
-            polVvel(:,1)  = targetV(:,1)
-            torVvel(:,1)  = 0.0_real_kind
-            polVvel(:,ny) = targetV(:,ny)
-            torVvel(:,ny) = 0.0_real_kind
-            if (ny > 3) then
-                polVvel(:,2)    = targetV(:,2)
-                torVvel(:,2)    = 0.0_real_kind
-                polVvel(:,ny-1) = targetV(:,ny-1)
-                torVvel(:,ny-1) = 0.0_real_kind
-            endif
+        polUvel = 0
+        torUvel = 0
+        polVvel = 0
+        torVvel = 0
+        if (config%grid_type == 'C') then
+            polUvel(:nu,:) = cpol_u
+            torUvel(:nu,:) = ctor_u
+            polVvel(:,:ny-1) = cpol_v
+            torVvel(:,:ny-1) = ctor_v
+            return
         endif
-        if (trim(adjustl(config%grid_type)) == 'C') then
-            ! Preserve native C-grid placement for C-grid input/output.
-            polUvel = 0.0_real_kind; torUvel = 0.0_real_kind
-            polVvel = 0.0_real_kind; torVvel = 0.0_real_kind
-            polUvel(1:nx,:) = cpol_u; torUvel(1:nx,:) = ctor_u
-            polVvel(:,1:ny-1) = cpol_v; torVvel(:,1:ny-1) = ctor_v
 
-            if (trim(adjustl(config%domain_type)) == 'global') then
-                ! Eastward velocity is undefined at the exact poles; the
-                ! matrix constrains its longitude derivative to zero there.
-                polUvel(:,1) = 0.0_real_kind; torUvel(:,1) = 0.0_real_kind
-                polUvel(:,ny) = 0.0_real_kind; torUvel(:,ny) = 0.0_real_kind
+        ! The midpoint between east faces i and i+1 is center i+1.
+        allocate(wet_face(max(nu,ny-1)))
+        do j = 2, ny-1
+            wet_face(:nx-1) = mask(:nx-1,j) > 0 .and. mask(2:,j) > 0
+            if (periodic) then
+                wet_face(nx) = mask(nx,j) > 0 .and. mask(1,j) > 0
+                polUvel(:,j) = cshift(midpoints(cpol_u(:,j),wet_face(:nu),order,.true.),-1)
+                torUvel(:,j) = cshift(midpoints(ctor_u(:,j),wet_face(:nu),order,.true.),-1)
+            else
+                polUvel(2:nx-1,j) = midpoints(cpol_u(:,j),wet_face(:nu),order,.false.)
+                torUvel(2:nx-1,j) = midpoints(ctor_u(:,j),wet_face(:nu),order,.false.)
+                polUvel([1,nx],j) = cpol_u([1,nu],j)
+                torUvel([1,nx],j) = ctor_u([1,nu],j)
             endif
-
-            ! The standalone formulation leaves the unconstrained outer
-            ! face rows untouched.  They are not part of the LSQR system and
-            ! must not be filled with a residual, since that creates a large
-            ! non-Helmholtz boundary component in production output.
+        end do
+        do i = 1, nx
+            wet_face(:ny-1) = mask(i,:ny-1) > 0 .and. mask(i,2:) > 0
+            polVvel(i,2:ny-1) = midpoints(cpol_v(i,:),wet_face(:ny-1),order,.false.)
+            torVvel(i,2:ny-1) = midpoints(ctor_v(i,:),wet_face(:ny-1),order,.false.)
+        end do
+        if (periodic) then
+            ! At the poles alone the local basis is singular. Keep the input
+            ! convention there, but never overwrite the first interior rows.
+            polUvel(:,[1,ny]) = targetU(:,[1,ny])
+            polVvel(:,[1,ny]) = targetV(:,[1,ny])
+        else
+            polVvel(:,[1,ny]) = cpol_v(:,[1,ny-1])
+            torVvel(:,[1,ny]) = ctor_v(:,[1,ny-1])
         endif
-        deallocate(cpol_u, ctor_u, cpol_v, ctor_v)
-    end subroutine
+    end subroutine getPolTorVelFD
 
 
     subroutine getFDcoefficients(coefficients, relPos, derOrder, accuracyOrder, scheme)

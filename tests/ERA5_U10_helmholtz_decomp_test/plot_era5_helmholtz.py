@@ -40,8 +40,9 @@ def _latitude_band_areas(lat: np.ndarray, dlon: float,
     """Return spherical latitude-band areas for the supplied latitude rows."""
     bounds = np.empty(lat.size + 1, dtype=float)
     bounds[1:-1] = 0.5 * (lat[:-1] + lat[1:])
-    bounds[0] = -0.5 * np.pi if lower_bound is None else lower_bound
-    bounds[-1] = 0.5 * np.pi if upper_bound is None else upper_bound
+    first_pole = 0.5 * np.pi if lat[0] > lat[-1] else -0.5 * np.pi
+    bounds[0] = first_pole if lower_bound is None else lower_bound
+    bounds[-1] = -first_pole if upper_bound is None else upper_bound
     # ERA5 may store latitude north-to-south or south-to-north.  Cell areas
     # are positive in either ordering.
     return EARTH_RADIUS**2 * dlon * np.abs(np.sin(bounds[1:]) - np.sin(bounds[:-1]))
@@ -112,11 +113,8 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--plot-dir", type=Path, required=True)
+    parser.add_argument("--plot-dir", type=Path, help="Omit to print metrics only, without regenerating plots.")
     args = parser.parse_args()
-
-    import cmocean
-    import matplotlib.pyplot as plt
 
     with Dataset(args.input) as ds:
         lon = np.deg2rad(np.asarray(ds.variables["longitude"][:], dtype=float))
@@ -130,6 +128,9 @@ def main() -> None:
         v_div = _read_a_grid(ds.variables["divFree_v10"])
         v_curl = _read_a_grid(ds.variables["curlFree_v10"])
 
+    if not all(np.isfinite(a).all() for a in (u, v, u_div, u_curl, v_div, v_curl)):
+        raise ValueError("Unexpected nonfinite wind in the global ERA5 test")
+
     u_reconstructed = u_div + u_curl
     v_reconstructed = v_div + v_curl
     u_difference = u_reconstructed - u
@@ -138,6 +139,7 @@ def main() -> None:
     latitude_weights = _latitude_band_areas(lat, dlon)
     # Exact-pole eastward/northward components are coordinate-singular and
     # must not contribute to reconstruction norms.
+    latitude_weights[[0, -1]] = 0.0
     u_difference[:, (0, -1)] = np.nan
     v_difference[:, (0, -1)] = np.nan
     u_difference_rms = _weighted_rms(u_difference, latitude_weights)
@@ -159,14 +161,20 @@ def main() -> None:
             relative(u_reconstructed, u)**2 + relative(v_reconstructed, v)**2))),
         "velocity_difference_rms_m_s": velocity_rms,
         "velocity_difference_max_m_s": velocity_max,
+        "u_difference_rms_m_s": u_difference_rms,
+        "u_difference_max_m_s": float(np.nanmax(np.abs(u_difference))),
+        "v_difference_rms_m_s": v_difference_rms,
+        "v_difference_max_m_s": float(np.nanmax(np.abs(v_difference))),
         "curlFree_divergence_l2": _weighted_rms(div_curl, _latitude_band_areas(
             lat[1:-1], dlon, 0.5 * (lat[0] + lat[1]), 0.5 * (lat[-2] + lat[-1]))),
         "divFree_curl_l2": _weighted_rms(curl_div, _latitude_band_areas(
             0.5 * (lat[:-1] + lat[1:]), dlon, lat[0], lat[-1])),
         "divFree_divergence_l2": _weighted_rms(div_div, _latitude_band_areas(
             lat[1:-1], dlon, 0.5 * (lat[0] + lat[1]), 0.5 * (lat[-2] + lat[-1]))),
+        "divFree_divergence_max": float(np.max(np.abs(div_div))),
         "curlFree_curl_l2": _weighted_rms(curl_curl, _latitude_band_areas(
             0.5 * (lat[:-1] + lat[1:]), dlon, lat[0], lat[-1])),
+        "curlFree_curl_max": float(np.max(np.abs(curl_curl))),
         "input_divergence_l2": _weighted_rms(div_original, _latitude_band_areas(
             lat[1:-1], dlon, 0.5 * (lat[0] + lat[1]), 0.5 * (lat[-2] + lat[-1]))),
         "input_curl_l2": _weighted_rms(curl_original, _latitude_band_areas(
@@ -174,6 +182,11 @@ def main() -> None:
     }
     for name, value in metrics.items():
         print(f"{name}={value:.6e}")
+
+    if args.plot_dir is None:
+        return
+    import cmocean
+    import matplotlib.pyplot as plt
 
     args.plot_dir.mkdir(parents=True, exist_ok=True)
     figure, axes = plt.subplots(2, 3, figsize=(18, 10), constrained_layout=True)
@@ -194,7 +207,7 @@ def main() -> None:
 
     figure, axes = plt.subplots(2, 2, figsize=(12, 10), constrained_layout=True)
     div_lon, div_lat = lon, lat[1:-1]
-    curl_lon = lon
+    curl_lon = lon + 0.5 * dlon
     curl_lat = 0.5 * (lat[:-1] + lat[1:])
     for row, fields, titles, xcoord, ycoord in (
         (axes[0], (div_original, div_div), ("Original divergence", "divFree divergence"), div_lon, div_lat),
@@ -203,6 +216,10 @@ def main() -> None:
         for axis, field, title in zip(row, fields, titles):
             image = axis.pcolormesh(np.rad2deg(xcoord), np.rad2deg(ycoord), field.T, shading="auto", cmap=cmocean.cm.balance, norm=_symmetric_norm(field))
             figure.colorbar(image, ax=axis, extend="both")
+            key = title.replace(" ", "_")
+            if key + "_max" in metrics:
+                title += (f"\narea-RMS={metrics[key + '_l2']:.3e}, "
+                          f"max={metrics[key + '_max']:.3e} s⁻¹")
             axis.set_title(title)
             axis.set_xlabel("longitude (degrees)")
             axis.set_ylabel("latitude (degrees)")

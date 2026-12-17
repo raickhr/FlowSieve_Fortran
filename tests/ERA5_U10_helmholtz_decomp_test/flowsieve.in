@@ -38,6 +38,11 @@ max_iterations = 20000
 abs_tol        = 1d-15
 rel_tol        = 1d-8
 div_tol        = 1d5
+solver_type    = 'lsqr'
+regularization = 0d0
+pole_constraint_weight = 1d0
+coarse_interpolation_order = 4    ! Cubic transfer of staggered potentials.
+velocity_interpolation_order = 4  ! Four-point A-to-C and C-to-A interpolation.
 /
 
 &runtime

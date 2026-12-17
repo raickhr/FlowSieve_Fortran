@@ -19,6 +19,8 @@ module multiGridHelmHoltz
                                                              uvel, vvel, &  ! vectors for Helmholtz decomp
                                                              psi, phi ! toroidal and poloidal scalars
         integer :: nx, ny, coarseLevel
+        logical :: pole_aligned = .false.
+        logical, allocatable :: wet(:,:)
     contains
             procedure :: setGrid => set_grid     ! method to set grid value at grid level
             procedure :: delGrid => del_grid
@@ -108,6 +110,8 @@ module multiGridHelmHoltz
             real(kind=real_kind), intent(in) :: org_lat(:,:), org_lon(:,:), org_centerDx(:,:), org_centerDy(:,:), org_cellArea(:,:)
             
             integer :: nx, ny, shapeArr(2)
+            real(real_kind), allocatable :: dry_fraction(:,:)
+            integer :: j
 
             shapeArr = shape(org_lat)
             nx = shapeArr(1)
@@ -115,6 +119,16 @@ module multiGridHelmHoltz
 
             if (coarseLevel > 1) then 
                 call coarsenLatLon(nx, ny, coarseLevel, org_lat, org_lon, self%lat, self%lon)
+                ! Pole-inclusive A grids have ny-1 latitude intervals. With
+                ! even block sizes padding alone shifts both poles north.
+                self%pole_aligned = config%domain_type == 'global' .and. config%grid_type /= 'C' .and. &
+                    mod(ny-1,coarseLevel) == 0 .and. &
+                    maxval(abs(cos(org_lat(1,[1,ny])))) < 1.0e-10_real_kind
+                if (self%pole_aligned) then
+                    do j = 1, size(self%lat,2)
+                        self%lat(:,j) = org_lat(1,1+(j-1)*coarseLevel)
+                    end do
+                endif
                 call coarsenDXDY(nx, ny, coarseLevel, org_centerDx, org_centerDy, self%centerDx, self%centerDy, downCenterUp = 0)
                 call coarsenAREA(nx, ny, coarseLevel, org_cellArea, self%cellArea)
             else if (coarseLevel == 1) then
@@ -131,12 +145,22 @@ module multiGridHelmHoltz
             self%nx = shapeArr(1)
             self%ny = shapeArr(2)
             self%coarseLevel = coarseLevel
+            allocate(self%wet(self%nx,self%ny))
+            self%wet = .true.
+            if (coarseLevel == 1) then
+                self%wet = grid_mask > 0
+            else if (any(grid_mask <= 0)) then
+                ! Do not use mixed coastal blocks in a high-order stencil.
+                call coarsenField(nx, ny, coarseLevel, merge(0.0_real_kind,1.0_real_kind,grid_mask > 0), &
+                                  org_cellArea, dry_fraction, pole_aligned=self%pole_aligned)
+                self%wet = dry_fraction == 0
+            endif
 
         end subroutine
 
         subroutine del_grid(self)
             class(grid), intent(inout) :: self
-            deallocate(self%lat, self%lon)
+            deallocate(self%lat, self%lon, self%wet)
             deallocate(self%centerDx, self%centerDy)
             deallocate(self%cellArea)
             deallocate(self%uvel, self%vvel, self%psi, self%phi) 
@@ -154,8 +178,8 @@ module multiGridHelmHoltz
                 ny = shapeArr(2)
 
                 if (factor > 1) then
-                    call coarsenField(nx, ny, factor, org_uvel, org_cellArea, self%uvel)
-                    call coarsenField(nx, ny, factor, org_vvel, org_cellArea, self%vvel)
+                    call coarsenField(nx, ny, factor, org_uvel, org_cellArea, self%uvel, pole_aligned=self%pole_aligned)
+                    call coarsenField(nx, ny, factor, org_vvel, org_cellArea, self%vvel, pole_aligned=self%pole_aligned)
                     
                 else if (factor == 1 ) then 
                     if (.not. allocated(self%uvel)) allocate(self%uvel(nx,ny), self%vvel(nx, ny))
@@ -175,6 +199,9 @@ module multiGridHelmHoltz
                 ny = shapeArr(2)
                 if (nx .NE. self%nx .or. ny .NE. self%ny) stop &
                 'Error in coarsening VVEl for HelmHoltz Decomp. First Set Multi Grid'
+            else if (.not. allocated(self%uvel)) then
+                ! Only rank zero inserts the RHS; pass valid empty arrays elsewhere.
+                allocate(self%uvel(0,0), self%vvel(0,0))
             endif
         end subroutine
 
@@ -216,7 +243,6 @@ module multiGridHelmHoltz
         subroutine setMultiGrid()
             ! Construct all configured multigrid levels and their solvers.
             integer :: i
-            real(kind=real_kind), allocatable, dimension(:,:) :: dummy
             
             do i = 1, ncoarse_factors
                 call multiGrid(i)%setGrid(factorList(i), grid_lat, grid_lon, grid_dx, grid_dy, grid_cell_area)
@@ -226,17 +252,8 @@ module multiGridHelmHoltz
                                             multiGrid(i)%centerDx, multiGrid(i)%centerDy, &
                                             multiGrid(i)%lat)
                 call MPI_Barrier(MPI_COMM_WORLD, i_err)
-
-                allocate(dummy(multiGrid(i)%nx, multiGrid(i)%ny))
-                dummy = 0.0
-
-                call multiGridMats(i)%setRHS(multiGrid(i)%nx, multiGrid(i)%ny, &
-                                            multiGrid(i)%centerDx, multiGrid(i)%centerDy, &
-                                            multiGrid(i)%lat, dummy, dummy)
-                call MPI_Barrier(MPI_COMM_WORLD, i_err)
-
-                call multiGridMats(i)%setLHS(multiGrid(i)%nx, multiGrid(i)%ny, dummy, dummy)
-                deallocate(dummy)
+                ! setMat already creates zero vectors. Assemble them only
+                ! when solveByMultiGrid supplies the field and its seed.
             end do
         end subroutine
 
@@ -262,16 +279,11 @@ module multiGridHelmHoltz
             integer :: i, factor, nfactors
             real(kind=dbl_kind) :: t_level
 
-            real(kind=real_kind), allocatable, dimension(:,:) :: crs_phi, crs_psi,  &
-                                                                 wrk_phi, wrk_psi, &
-                                                                 phi_seed, psi_seed, &
-                                                                 res_uvel, res_vvel, &
-                                                                 uvel_pol, vvel_pol, &
-                                                                 uvel_tor, vvel_tor
-
-
+            real(kind=real_kind), allocatable, dimension(:,:) :: crs_phi, crs_psi, wrk_phi, wrk_psi
 
             nfactors = size(factorList)
+            if (factorList(nfactors) /= 1) error stop 'Helmholtz hierarchy must finish on the original grid'
+            if (taskid /= MASTER) allocate(wrk_phi(0,0), wrk_psi(0,0), crs_phi(0,0), crs_psi(0,0))
 
             do i = 1, nfactors
                 factor = factorList(i)
@@ -289,24 +301,16 @@ module multiGridHelmHoltz
                     print *, ''
                     print *, ''
                     print *, 'helmholtz at coarse level', factor  
-                    allocate(wrk_phi(multiGrid(i)%nx, multiGrid(i)%ny), wrk_psi(multiGrid(i)%nx, multiGrid(i)%ny), &
-                             phi_seed(multiGrid(i)%nx, multiGrid(i)%ny), psi_seed(multiGrid(i)%nx, multiGrid(i)%ny), &
-                             res_uvel(multiGrid(i)%nx, multiGrid(i)%ny), res_vvel(multiGrid(i)%nx, multiGrid(i)%ny), &
-                             uvel_pol(multiGrid(i)%nx, multiGrid(i)%ny), vvel_pol(multiGrid(i)%nx, multiGrid(i)%ny), &
-                             uvel_tor(multiGrid(i)%nx, multiGrid(i)%ny), vvel_tor(multiGrid(i)%nx, multiGrid(i)%ny))
+                    allocate(wrk_phi(multiGrid(i)%nx, multiGrid(i)%ny), wrk_psi(multiGrid(i)%nx, multiGrid(i)%ny))
 
                     if (i == 1) then
                         wrk_phi = 0
                         wrk_psi = 0
                     else
-                        call blinearInterpolationLatLon(multiGrid(i-1)%lat(1,:), multiGrid(i-1)%lon(:,1), &   ! previous grid
-                                                    multiGrid(i)%lat(1,:), multiGrid(i)%lon(:,1), &       ! current grid
-                                                    crs_psi, wrk_psi)
-
-                        call blinearInterpolationLatLon(multiGrid(i-1)%lat(1,:), multiGrid(i-1)%lon(:,1), &   ! previous grid
-                                                        multiGrid(i)%lat(1,:), multiGrid(i)%lon(:,1), &       ! current grid
-                                                        crs_phi, wrk_phi)
-                        
+                        call prolong_potentials(multiGrid(i-1)%lon(:,1), multiGrid(i-1)%lat(1,:), &
+                                                crs_phi, crs_psi, multiGrid(i-1)%wet, &
+                                                multiGrid(i)%lon(:,1), multiGrid(i)%lat(1,:), wrk_phi, wrk_psi, &
+                                                config%coarse_interpolation_order, config%domain_type == 'global')
                         deallocate(crs_phi, crs_psi)
                     endif
                 endif
@@ -316,7 +320,7 @@ module multiGridHelmHoltz
                 call multiGridMats(i)%resetRHS(multiGrid(i)%nx, multiGrid(i)%ny, &
                                                multiGrid(i)%centerDx, multiGrid(i)%centerDy, &
                                                multiGrid(i)%lat, &
-                                               multiGrid(i)%uvel, multiGrid(i)%vvel)
+                                               multiGrid(i)%uvel, multiGrid(i)%vvel, multiGrid(i)%wet)
 
                 call multiGridMats(i)%resetLHS(multiGrid(i)%nx, multiGrid(i)%ny, wrk_phi, wrk_psi)
 
@@ -327,22 +331,16 @@ module multiGridHelmHoltz
 
                 call multiGridMats(i)%getSol(multiGrid(i)%nx, multiGrid(i)%ny, crs_phi, crs_psi)
 
-                if (taskid == 0) then
+                if (taskid == 0 .and. i == nfactors) then
                     phi = crs_phi
                     psi = crs_psi
-                    if (i == nfactors) then
-                        print *, 'collected solutions in original grid'
-                    endif
+                    print *, 'collected solutions in original grid'
                 endif
 
                 call MPI_Barrier(MPI_COMM_WORLD, i_err)
 
                 if (rank == 0 ) then 
-                    deallocate( wrk_phi, wrk_psi, &
-                                phi_seed, psi_seed, &
-                                res_uvel, res_vvel, &
-                                uvel_pol, vvel_pol, &
-                                uvel_tor, vvel_tor)
+                    deallocate(wrk_phi, wrk_psi)
 
                     if ( i == nfactors) deallocate(crs_phi, crs_psi)
                     if (config%verbose) write(*,'(A,I0,A,F10.3,A)') &
@@ -393,7 +391,7 @@ module multiGridHelmHoltz
                     call getPolTorVelFD(psi2D_fields(:,:, counter), phi2D_fields(:,:, counter), grid_dx, grid_dy, grid_lat,  &
                                         vector2DX_fields(:, :, counter), vector2DY_fields(:, :, counter), &
                                         vector2DX_phi_fields(:, :, counter), vector2DX_psi_fields(:, :, counter), &
-                                        vector2DY_phi_fields(:, :, counter), vector2DY_psi_fields(:, :, counter))
+                                        vector2DY_phi_fields(:, :, counter), vector2DY_psi_fields(:, :, counter), grid_mask)
                 endif
             end do
 
@@ -420,7 +418,7 @@ module multiGridHelmHoltz
                                             vector3DX_phi_fields(:, :, z_counter, counter), &
                                             vector3DX_psi_fields(:, :, z_counter, counter), &
                                             vector3DY_phi_fields(:, :, z_counter, counter), &
-                                            vector3DY_psi_fields(:, :, z_counter, counter))
+                                            vector3DY_psi_fields(:, :, z_counter, counter), grid_mask)
                     endif
                 end do
             end do
@@ -453,7 +451,7 @@ module multiGridHelmHoltz
                                             OL_vector2DX_phi_fields(:, :, counter, ell_counter), &
                                             OL_vector2DX_psi_fields(:, :, counter, ell_counter), &
                                             OL_vector2DY_phi_fields(:, :, counter, ell_counter), &
-                                            OL_vector2DY_psi_fields(:, :, counter, ell_counter))
+                                            OL_vector2DY_psi_fields(:, :, counter, ell_counter), grid_mask)
                     endif
                 end do
 
@@ -469,7 +467,7 @@ module multiGridHelmHoltz
                                                 OL_vector3DX_phi_fields(:, :, z_counter, counter, ell_counter), &
                                                 OL_vector3DX_psi_fields(:, :, z_counter, counter, ell_counter), &
                                                 OL_vector3DY_phi_fields(:, :, z_counter, counter, ell_counter), &
-                                                OL_vector3DY_psi_fields(:, :, z_counter, counter, ell_counter))
+                                                OL_vector3DY_psi_fields(:, :, z_counter, counter, ell_counter), grid_mask)
                         endif
                     end do
                 end do

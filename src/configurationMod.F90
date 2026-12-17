@@ -69,6 +69,10 @@ module configurationMod
 
             integer :: max_iterations   ! for helmholtz decomp
             real(kind=real_kind) :: abs_tol, rel_tol, div_tol
+            real(kind=real_kind) :: regularization ! diagonal shift for A^T A
+            character(len=16) :: solver_type ! cg_gamg or lsqr
+            real(kind=real_kind) :: pole_constraint_weight
+            integer :: coarse_interpolation_order, velocity_interpolation_order
 
             integer :: nfilter               ! number of filterlengths
             real(kind=real_kind), allocatable :: list_filterLength(:)   ! array of the filterlength
@@ -149,6 +153,10 @@ module configurationMod
 
             integer :: max_iterations ! maximum iterations for Helmholtz decomposition
             real(kind=real_kind) :: abs_tol, rel_tol, div_tol ! absolute tolerance, relative tolerance and divergence tolerance
+            real(kind=real_kind) :: regularization ! diagonal shift for A^T A
+            character(len=16) :: solver_type ! cg_gamg or lsqr
+            real(kind=real_kind) :: pole_constraint_weight
+            integer :: coarse_interpolation_order, velocity_interpolation_order
 
             integer :: nfilter               ! number of filterlengths
             real(kind=real_kind), allocatable , dimension(:):: list_filterLength   ! array of the filterlength
@@ -184,7 +192,8 @@ module configurationMod
                     & do_land_fill, do_helmholtz, do_filtering, verbose
 
             namelist /solver/ &
-                    & ncoarse_levels, max_iterations, abs_tol, rel_tol, div_tol
+                    & ncoarse_levels, max_iterations, abs_tol, rel_tol, div_tol, regularization, solver_type, &
+                    & pole_constraint_weight, coarse_interpolation_order, velocity_interpolation_order
 
             namelist /runtime/ &
                     & nfilter, num_iti_laplace_smooth
@@ -238,6 +247,11 @@ module configurationMod
             ny = 0
             nz = 0
             nt = 0
+            regularization = 0.0_real_kind
+            solver_type = 'cg_gamg'
+            pole_constraint_weight = 1.0_real_kind
+            coarse_interpolation_order = 2
+            velocity_interpolation_order = 2
             longitude_name = 'longitude'
             latitude_name = 'latitude'
             longitude_u_name = 'longitude_u'
@@ -256,6 +270,10 @@ module configurationMod
 
             call validate_grid_configuration(grid_type, domain_type, coordinate_units)
             call validate_vertical_axis(vertical_axis_type)
+            if (.not. any(coarse_interpolation_order == [2, 4])) &
+                error stop "coarse_interpolation_order must be 2 or 4"
+            if (.not. any(velocity_interpolation_order == [2, 4])) &
+                error stop "velocity_interpolation_order must be 2 or 4"
 
             WRITE(*,'(A50, A)') 'InputPath :', trim(adjustl(InputPath))
             WRITE(*,'(A50, A)') 'grid_type :', trim(adjustl(grid_type))
@@ -276,8 +294,13 @@ module configurationMod
             WRITE(*,'(A50, I4)') 'endTimeIndex :', endTimeIndex
             WRITE(*,'(A50, I4, I4, I4, I4)') 'nx, ny, nz, nt :', nx, ny, nz, nt
             WRITE(*,'(A50, I4)') 'ncoarse_levels :', ncoarse_levels
-            WRITE(*,'(A50, I4)') 'max_iterations :', max_iterations
+            WRITE(*,'(A50, I0)') 'max_iterations :', max_iterations
             WRITE(*,'(A50, E9.2, E9.2, E9.2)') 'abs_tol, rel_tol, div_tol :', abs_tol, rel_tol, div_tol
+            WRITE(*,'(A50, E12.4)') 'regularization :', regularization
+            WRITE(*,'(A50, A)') 'solver_type :', trim(adjustl(solver_type))
+            WRITE(*,'(A50, E12.4)') 'pole_constraint_weight :', pole_constraint_weight
+            WRITE(*,'(A50, I0)') 'coarse_interpolation_order :', coarse_interpolation_order
+            WRITE(*,'(A50, I0)') 'velocity_interpolation_order :', velocity_interpolation_order
             WRITE(*,'(A50, I4)') 'ncoarse_levels :', ncoarse_levels
             WRITE(*,'(A50, I4)') 'nfilter :', nfilter
             WRITE(*,'(A50, I4)') 'iterations laplace smooth :', num_iti_laplace_smooth
@@ -326,6 +349,11 @@ module configurationMod
             self%abs_tol = abs_tol
             self%rel_tol = rel_tol
             self%div_tol = div_tol
+            self%regularization = regularization
+            self%solver_type = trim(adjustl(solver_type))
+            self%pole_constraint_weight = pole_constraint_weight
+            self%coarse_interpolation_order = coarse_interpolation_order
+            self%velocity_interpolation_order = velocity_interpolation_order
             self%nfilter = nfilter
             self%num_iti_laplace_smooth = num_iti_laplace_smooth
 
@@ -699,6 +727,11 @@ module configurationMod
             call MPI_BCAST(config%abs_tol, 1, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
             call MPI_BCAST(config%rel_tol, 1, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
             call MPI_BCAST(config%div_tol, 1, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%regularization, 1, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%solver_type, 16, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%pole_constraint_weight, 1, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%coarse_interpolation_order, 1, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%velocity_interpolation_order, 1, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)
 
             call MPI_BCAST(config%do_land_fill, 1, MPI_LOGICAL, MASTER, MPI_COMM_WORLD, ierr)
             call MPI_BCAST(config%do_helmholtz, 1, MPI_LOGICAL, MASTER, MPI_COMM_WORLD, ierr)

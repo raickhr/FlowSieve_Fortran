@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR=$(cd "$(dirname "$0")/../.." && pwd)
-TEST_DIR=$(cd "$(dirname "$0")" && pwd)
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+ROOT_DIR=$(cd "$SCRIPT_DIR/../.." && pwd)
+TEST_DIR=${TEST_DIR:-$SCRIPT_DIR}
 FLOWSEIVE_EXE=${FLOWSEIVE_EXE:-$ROOT_DIR/build/FlowSieve_Fortran/FlowSieve_Fortran}
 MPIEXEC=${MPIEXEC:-mpirun}
 MPIEXEC_PATH=${MPIEXEC_PATH:-}
@@ -86,11 +87,12 @@ export I_MPI_PIN=${I_MPI_PIN:-1}
 export I_MPI_PIN_DOMAIN=${I_MPI_PIN_DOMAIN:-core}
 
 mkdir -p "$TEST_DIR/OUTPUT"
+echo "MPI launcher: $MPIEXEC_PATH; ranks=$MPI_NPROCS OMP_NUM_THREADS=$OMP_NUM_THREADS OMP_PROC_BIND=$OMP_PROC_BIND"
 (cd "$TEST_DIR" && "$MPIEXEC_PATH" -n "$MPI_NPROCS" "$FLOWSEIVE_EXE" < flowsieve.in)
 
 echo "[3/3] Reactivating $CONDA_ENV and creating ERA5 diagnostics"
 activate_python_environment
-"$PYTHON" "$TEST_DIR/plot_era5_helmholtz.py" \
+"$PYTHON" "$SCRIPT_DIR/plot_era5_helmholtz.py" \
     --input "$TEST_DIR/INPUT/ERA5_test.nc" \
     --output "$TEST_DIR/OUTPUT/ERA5_test_phi_psi_time001.nc" \
     --plot-dir "$TEST_DIR/plots"

@@ -8,6 +8,7 @@ module helmHoltzDecomp
     use kinds
     use constants
     use operators
+    use interpolation, only: midpoints
     use configurationMod
 
     use petscsys
@@ -30,6 +31,8 @@ module helmHoltzDecomp
 
         integer :: nx
         integer :: ny
+        logical :: normalA_ready = .false.
+        logical :: normalRhs_ready = .false.
 
     contains
 
@@ -968,10 +971,10 @@ contains
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
         real(kind=real_kind), intent(in) :: dx(nx,ny), dy(nx,ny), lat(nx,ny)
-        PetscInt :: n_u, n_v, n_rows, n_cols, first, last, row, q, i, j, ip, im
+        PetscInt :: n_u, n_v, n_rows, base_rows, n_cols, first, last, row, q, i, j, ip, im
         PetscInt :: phi_ij, phi_ipj, phi_ijp, psi_ij, psi_ijp, psi_ipj
         PetscScalar :: value, dx_spherical, dy_spherical
-        real(kind=real_kind) :: dlat, dlon, scale_length, cosp
+        real(kind=real_kind) :: dlat, dlon, scale_length, cosp, row_scale, row_norm
         real(kind=dbl_kind) :: t_assembly
 
         ! Global longitude is periodic: retain one face per longitude cell
@@ -980,8 +983,12 @@ contains
         n_v = int(nx*(ny-1), kind=kind(n_v))
         ! Add one periodic pole-consistency equation for every longitude at
         ! each pole, plus two scalar gauge constraints.
-        n_rows = n_u + n_v + 2*nx + 2
+        base_rows = n_u + n_v + 2*nx + 2
+        n_rows = base_rows
         n_cols = int(nx*ny + nx*(ny-1), kind=kind(n_cols))
+        if (trim(adjustl(config%solver_type)) == 'lsqr' .and. config%regularization > 0.0_real_kind) then
+            n_rows = base_rows + n_cols
+        endif
         t_assembly = MPI_Wtime()
         self%nx = nx
         self%ny = ny
@@ -1005,18 +1012,24 @@ contains
                 cosp = cos(lat(i,j))
                 dx_spherical = real(radius,real_kind) * cosp * dlon
                 dy_spherical = real(radius,real_kind) * dlat
+                row_scale = 1.0_real_kind
+                if (trim(adjustl(config%solver_type)) == 'lsqr') then
+                    row_norm = sqrt(2.0_real_kind * ((scale_length/dx_spherical)**2 + &
+                                                     (scale_length/dy_spherical)**2))
+                    row_scale = 1.0_real_kind / row_norm
+                endif
                 ip = mod(i,nx) + 1
                 phi_ij = (i-1) + (j-1)*nx
                 phi_ipj = (ip-1) + (j-1)*nx
                 psi_ij = nx*ny + (i-1) + (j-2)*nx
                 psi_ijp = nx*ny + (i-1) + (j-1)*nx
-                value = scale_length/dx_spherical
+                value = row_scale * scale_length/dx_spherical
                 call MatSetValue(self%A, row, phi_ij, value, ADD_VALUES, ierr)
-                value = -scale_length/dx_spherical
+                value = -row_scale * scale_length/dx_spherical
                 call MatSetValue(self%A, row, phi_ipj, value, ADD_VALUES, ierr)
-                value = -scale_length/dy_spherical
+                value = -row_scale * scale_length/dy_spherical
                 call MatSetValue(self%A, row, psi_ij, value, ADD_VALUES, ierr)
-                value = scale_length/dy_spherical
+                value = row_scale * scale_length/dy_spherical
                 call MatSetValue(self%A, row, psi_ijp, value, ADD_VALUES, ierr)
             else if (row < n_u+n_v) then
                 q = row-n_u
@@ -1025,19 +1038,25 @@ contains
                 cosp = cos(0.5_real_kind*(lat(i,j) + lat(i,j+1)))
                 dx_spherical = real(radius,real_kind) * cosp * dlon
                 dy_spherical = real(radius,real_kind) * dlat
+                row_scale = 1.0_real_kind
+                if (trim(adjustl(config%solver_type)) == 'lsqr') then
+                    row_norm = sqrt(2.0_real_kind * ((scale_length/dx_spherical)**2 + &
+                                                     (scale_length/dy_spherical)**2))
+                    row_scale = 1.0_real_kind / row_norm
+                endif
                 im = mod(i-2+nx,nx) + 1
                 ip = mod(i,nx) + 1
                 phi_ij = (i-1) + (j-1)*nx
                 phi_ijp = (i-1) + j*nx
                 psi_ij = nx*ny + (im-1) + (j-1)*nx
                 psi_ipj = nx*ny + (i-1) + (j-1)*nx
-                value = scale_length/dy_spherical
+                value = row_scale * scale_length/dy_spherical
                 call MatSetValue(self%A, row, phi_ij, value, ADD_VALUES, ierr)
-                value = -scale_length/dy_spherical
+                value = -row_scale * scale_length/dy_spherical
                 call MatSetValue(self%A, row, phi_ijp, value, ADD_VALUES, ierr)
-                value = scale_length/dx_spherical
+                value = row_scale * scale_length/dx_spherical
                 call MatSetValue(self%A, row, psi_ij, value, ADD_VALUES, ierr)
-                value = -scale_length/dx_spherical
+                value = -row_scale * scale_length/dx_spherical
                 call MatSetValue(self%A, row, psi_ipj, value, ADD_VALUES, ierr)
             else if (row < n_u+n_v+2*nx) then
                 q = row-n_u-n_v
@@ -1051,12 +1070,25 @@ contains
                     phi_ij = (i-1) + (ny-1)*nx
                     phi_ipj = mod(i,nx) + (ny-1)*nx
                 endif
-                call MatSetValue(self%A, row, phi_ij, 1.0d0, ADD_VALUES, ierr)
-                call MatSetValue(self%A, row, phi_ipj, -1.0d0, ADD_VALUES, ierr)
-            else if (row == n_u+n_v+2*nx) then
-                call MatSetValue(self%A, row, int(0,kind=kind(row)), 1.0d0, ADD_VALUES, ierr)
+                row_scale = 1.0_real_kind
+                if (trim(adjustl(config%solver_type)) == 'lsqr') then
+                    row_scale = config%pole_constraint_weight/sqrt(2.0_real_kind)
+                endif
+                call MatSetValue(self%A, row, phi_ij, dble(row_scale), ADD_VALUES, ierr)
+                call MatSetValue(self%A, row, phi_ipj, -dble(row_scale), ADD_VALUES, ierr)
+            else if (row == base_rows-2) then
+                row_scale = 1.0_real_kind
+                if (trim(adjustl(config%solver_type)) == 'lsqr') row_scale = config%pole_constraint_weight
+                call MatSetValue(self%A, row, int(0,kind=kind(row)), dble(row_scale), ADD_VALUES, ierr)
+            else if (row == base_rows-1) then
+                row_scale = 1.0_real_kind
+                if (trim(adjustl(config%solver_type)) == 'lsqr') row_scale = config%pole_constraint_weight
+                call MatSetValue(self%A, row, int(nx*ny,kind=kind(row)), dble(row_scale), ADD_VALUES, ierr)
+            else if (trim(adjustl(config%solver_type)) == 'lsqr' .and. config%regularization > 0.0_real_kind) then
+                q = row - base_rows
+                call MatSetValue(self%A, row, q, sqrt(dble(config%regularization)), ADD_VALUES, ierr)
             else
-                call MatSetValue(self%A, row, int(nx*ny,kind=kind(row)), 1.0d0, ADD_VALUES, ierr)
+                error stop 'Unexpected C-grid matrix row'
             endif
             if (ierr /= 0) error stop 'C-grid matrix value insertion failed'
         end do
@@ -1065,12 +1097,21 @@ contains
         if (config%verbose .and. rank == 0) write(*,'(A,F10.3,A)') &
             'PROFILE rectangular matrix assembly: ', MPI_Wtime()-t_assembly, ' s'
 
-        ! Build a square column-space operator so PETSc GAMG can be used.
-        t_assembly = MPI_Wtime()
-        call MatTransposeMatMult(self%A, self%A, MAT_INITIAL_MATRIX, PETSC_DEFAULT_REAL, self%normalA, ierr)
-        if (ierr /= 0) error stop 'MatTransposeMatMult failed'
-        if (config%verbose .and. rank == 0) write(*,'(A,F10.3,A)') &
-            'PROFILE normal operator construction: ', MPI_Wtime()-t_assembly, ' s'
+        self%normalA_ready = .false.
+        self%normalRhs_ready = .false.
+        if (trim(adjustl(config%solver_type)) /= 'lsqr') then
+            ! Build a square column-space operator so PETSc GAMG can be used.
+            t_assembly = MPI_Wtime()
+            call MatTransposeMatMult(self%A, self%A, MAT_INITIAL_MATRIX, PETSC_DEFAULT_REAL, self%normalA, ierr)
+            if (ierr /= 0) error stop 'MatTransposeMatMult failed'
+            self%normalA_ready = .true.
+            if (config%regularization > 0.0_real_kind) then
+                call MatShift(self%normalA, dble(config%regularization), ierr)
+                if (ierr /= 0) error stop 'MatShift regularization failed'
+            endif
+            if (config%verbose .and. rank == 0) write(*,'(A,F10.3,A)') &
+                'PROFILE normal operator construction: ', MPI_Wtime()-t_assembly, ' s'
+        endif
 
         call VecCreate(PETSC_COMM_WORLD, self%x_local, ierr)
         call VecSetSizes(self%x_local, PETSC_DECIDE, n_cols, ierr)
@@ -1080,38 +1121,58 @@ contains
         call VecSetSizes(self%y_local, PETSC_DECIDE, n_rows, ierr)
         call VecSetFromOptions(self%y_local, ierr)
         call VecSet(self%y_local, 0.0d0, ierr)
-        call VecDuplicate(self%x_local, self%normal_rhs, ierr)
-        if (ierr /= 0) error stop 'VecDuplicate normal RHS failed'
+        if (trim(adjustl(config%solver_type)) /= 'lsqr') then
+            call VecDuplicate(self%x_local, self%normal_rhs, ierr)
+            if (ierr /= 0) error stop 'VecDuplicate normal RHS failed'
+            self%normalRhs_ready = .true.
+        endif
 
         ! The matrix is unchanged between vector solves.  Create the KSP once
         ! and reuse its GAMG hierarchy for every RHS at this grid level.
         call KSPCreate(PETSC_COMM_WORLD, self%ksp, ierr)
         if (ierr /= 0) error stop 'KSPCreate failed'
-        call KSPSetOperators(self%ksp, self%normalA, self%normalA, ierr)
+        if (trim(adjustl(config%solver_type)) == 'lsqr') then
+            call KSPSetOperators(self%ksp, self%A, self%A, ierr)
+        else
+            call KSPSetOperators(self%ksp, self%normalA, self%normalA, ierr)
+        endif
         if (ierr /= 0) error stop 'KSPSetOperators failed'
-        call KSPSetType(self%ksp, KSPCG, ierr)
+        if (trim(adjustl(config%solver_type)) == 'lsqr') then
+            call KSPSetType(self%ksp, KSPLSQR, ierr)
+        else
+            call KSPSetType(self%ksp, KSPCG, ierr)
+        endif
         if (ierr /= 0) error stop 'KSPSetType failed'
         block
             PC :: pc
             call KSPGetPC(self%ksp, pc, ierr)
             if (ierr /= 0) error stop 'KSPGetPC failed'
-            call PCSetType(pc, PCGAMG, ierr)
+            if (trim(adjustl(config%solver_type)) == 'lsqr') then
+                ! The overdetermined operator has two more rows than columns;
+                ! square point preconditioners are incompatible with LSQR here.
+                call PCSetType(pc, PCNONE, ierr)
+            else
+                call PCSetType(pc, PCGAMG, ierr)
+            endif
             if (ierr /= 0) error stop 'PCSetType failed'
         end block
         call KSPSetFromOptions(self%ksp, ierr)
         if (ierr /= 0) error stop 'KSPSetFromOptions failed'
 
-        if (config%verbose .and. rank == 0) write(*,*) 'TRACE: C-grid RHS vector setup start'
     end subroutine set_mat_cgrid
 
-    subroutine set_rhs_cgrid(self, nx, ny, centerDx, centerDy, lat, uvel, vvel)
+    subroutine set_rhs_cgrid(self, nx, ny, centerDx, centerDy, lat, uvel, vvel, wet)
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
         real(kind=real_kind), intent(in) :: centerDx(nx,ny), centerDy(nx,ny), lat(nx,ny)
         real(kind=real_kind), intent(in) :: uvel(:,:), vvel(:,:)
         real(kind=real_kind), allocatable :: u_c(:,:), v_c(:,:)
+        logical, intent(in) :: wet(nx,ny)
+        integer :: order
+        logical :: periodic
         PetscInt :: n_u, n_v, row, i, j, q, u_stride, v_stride
-        real(kind=real_kind) :: dlat, scale_length
+        real(kind=real_kind) :: dlat, scale_length, dlon, cosp, dx_spherical, dy_spherical
+        real(kind=real_kind) :: row_scale, row_norm
         real(kind=dbl_kind) :: t_rhs
 
         ! Keep the RHS layout identical to set_mat_cgrid.  A global C grid
@@ -1132,6 +1193,7 @@ contains
         t_rhs = MPI_Wtime()
         dlat = sum(lat(1,2:ny)-lat(1,1:ny-1)) / real(max(1,ny-1),real_kind)
         scale_length = real(radius,real_kind) * dlat
+        dlon = 2.0_real_kind*acos(-1.0_real_kind) / real(nx,real_kind)
         allocate(u_c(nx,ny), v_c(nx,ny-1))
         u_c = 0.0_real_kind
         v_c = 0.0_real_kind
@@ -1146,30 +1208,15 @@ contains
                     v_c(1:nx-2,:) = vvel(1:nx-2,1:ny-1)
                 endif
             else
-                do j=1,ny
-                    do i=1,nx
-                        if (trim(adjustl(config%domain_type)) == 'global' .and. &
-                            (j == 1 .or. j == ny)) then
-                            ! Longitude is degenerate at the exact poles;
-                            ! do not create a fictitious eastward face there.
-                            u_c(i,j) = 0.0_real_kind
-                        else
-                            ! Periodic arithmetic face interpolation.  This
-                            ! is the adjoint of the C-to-A averaging used for
-                            ! the reconstructed output on the regular ERA5
-                            ! latitude-longitude grid.
-                            u_c(i,j) = 0.5_real_kind*(uvel(i,j)+uvel(mod(i,nx)+1,j))
-                        endif
-                    end do
+                periodic = config%domain_type == 'global'
+                order = config%velocity_interpolation_order
+                ! Only interior u rows belong to the operator. In particular,
+                ! no eastward face is defined at a geographic pole.
+                do j = 2, ny-1
+                    u_c(:u_stride,j) = midpoints(uvel(:,j),wet(:,j),order,periodic)
                 end do
-                do j=1,ny-1
-                    do i=1,nx
-                        ! The ERA5 latitude grid is regular.  The face lies
-                        ! midway between adjacent latitude centers, so the
-                        ! conservative linear interpolation is the arithmetic
-                        ! average shown here.
-                        v_c(i,j) = 0.5_real_kind*(vvel(i,j)+vvel(i,j+1))
-                    end do
+                do i = 1, nx
+                    v_c(i,:) = midpoints(vvel(i,:),wet(i,:),order,.false.)
                 end do
             endif
             do q=0,n_u-1
@@ -1179,7 +1226,16 @@ contains
                     i = mod(q,nx-1)+1
                 endif
                 j = q/u_stride+2
-                call VecSetValue(self%y_local, q, dble(scale_length*u_c(i,j)), INSERT_VALUES, ierr)
+                row_scale = 1.0_real_kind
+                if (trim(adjustl(config%solver_type)) == 'lsqr') then
+                    cosp = cos(lat(i,j))
+                    dx_spherical = real(radius,real_kind) * cosp * dlon
+                    dy_spherical = real(radius,real_kind) * dlat
+                    row_norm = sqrt(2.0_real_kind * ((scale_length/dx_spherical)**2 + &
+                                                     (scale_length/dy_spherical)**2))
+                    row_scale = 1.0_real_kind / row_norm
+                endif
+                call VecSetValue(self%y_local, q, dble(row_scale*scale_length*u_c(i,j)), INSERT_VALUES, ierr)
             end do
             do q=0,n_v-1
                 if (trim(adjustl(config%domain_type)) == 'global') then
@@ -1189,27 +1245,39 @@ contains
                 endif
                 j = q/v_stride+1
                 row = n_u+q
-                call VecSetValue(self%y_local, row, dble(scale_length*v_c(i,j)), INSERT_VALUES, ierr)
+                row_scale = 1.0_real_kind
+                if (trim(adjustl(config%solver_type)) == 'lsqr') then
+                    cosp = cos(0.5_real_kind*(lat(i,j) + lat(i,j+1)))
+                    dx_spherical = real(radius,real_kind) * cosp * dlon
+                    dy_spherical = real(radius,real_kind) * dlat
+                    row_norm = sqrt(2.0_real_kind * ((scale_length/dx_spherical)**2 + &
+                                                     (scale_length/dy_spherical)**2))
+                    row_scale = 1.0_real_kind / row_norm
+                endif
+                call VecSetValue(self%y_local, row, dble(row_scale*scale_length*v_c(i,j)), INSERT_VALUES, ierr)
             end do
 
         endif
         call VecAssemblyBegin(self%y_local, ierr)
         call VecAssemblyEnd(self%y_local, ierr)
-        ! Form the normal-equation right-hand side for the preconditioned
-        ! scalar-potential solve: normal_rhs = A^T b.
-        call MatMultTranspose(self%A, self%y_local, self%normal_rhs, ierr)
-        if (ierr /= 0) error stop 'MatMultTranspose failed for RHS'
+        if (trim(adjustl(config%solver_type)) /= 'lsqr') then
+            ! Form the normal-equation right-hand side for the preconditioned
+            ! scalar-potential solve: normal_rhs = A^T b.
+            call MatMultTranspose(self%A, self%y_local, self%normal_rhs, ierr)
+            if (ierr /= 0) error stop 'MatMultTranspose failed for RHS'
+        endif
         if (config%verbose .and. rank == 0) write(*,'(A,F10.3,A)') 'PROFILE RHS assembly: ', MPI_Wtime()-t_rhs, ' s'
         deallocate(u_c,v_c)
     end subroutine set_rhs_cgrid
 
-    subroutine reset_rhs_cgrid(self, nx, ny, centerDx, centerDy, lat, uvel, vvel)
+    subroutine reset_rhs_cgrid(self, nx, ny, centerDx, centerDy, lat, uvel, vvel, wet)
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
         real(kind=real_kind), intent(in) :: centerDx(nx,ny), centerDy(nx,ny), lat(nx,ny)
         real(kind=real_kind), intent(in) :: uvel(:,:), vvel(:,:)
+        logical, intent(in) :: wet(nx,ny)
         call VecSet(self%y_local, 0.0d0, ierr)
-        call set_rhs_cgrid(self, nx, ny, centerDx, centerDy, lat, uvel, vvel)
+        call set_rhs_cgrid(self, nx, ny, centerDx, centerDy, lat, uvel, vvel, wet)
     end subroutine reset_rhs_cgrid
 
     subroutine set_lhs_cgrid(self, nx, ny, phi, psi)
@@ -1217,44 +1285,20 @@ contains
         integer, intent(in) :: nx, ny
         real(kind=real_kind), intent(in) :: phi(:,:), psi(:,:)
         integer :: i, j, q
-        PetscInt :: nphi, npsi
+        PetscInt :: nphi
 
-        ! Seed the distributed solve with the interpolated solution from the
-        ! preceding coarse level.  The previous implementation discarded
-        ! this seed in solve_system, turning the hierarchy into a sequence of
-        ! independent zero-start solves.
+        ! Use exactly the column layout of set_mat_cgrid/get_lhsOnZero_cgrid.
+        ! There are no PETSc columns for the padded psi row.
         call VecSet(self%x_local, 0.0d0, ierr)
-        if (trim(adjustl(config%domain_type)) == 'global') then
-            nphi = int(nx*ny, kind=kind(nphi))
-            npsi = int(nx*(ny-1), kind=kind(npsi))
-            if (rank == 0) then
-                do j=1,ny
-                    do i=1,nx
-                        q = (i-1) + (j-1)*nx
-                        call VecSetValue(self%x_local, q, dble(phi(i,j)), INSERT_VALUES, ierr)
-                    end do
+        nphi = int(nx*ny, kind=kind(nphi))
+        if (rank == 0) then
+            do j=1,ny
+                do i=1,nx
+                    q = (i-1) + (j-1)*nx
+                    call VecSetValue(self%x_local, q, dble(phi(i,j)), INSERT_VALUES, ierr)
+                    if (j < ny) call VecSetValue(self%x_local, nphi+q, dble(psi(i,j)), INSERT_VALUES, ierr)
                 end do
-                do j=1,ny-1
-                    do i=1,nx
-                        q = nphi + (i-1) + (j-1)*nx
-                        call VecSetValue(self%x_local, q, dble(psi(i,j)), INSERT_VALUES, ierr)
-                    end do
-                end do
-            endif
-        else
-            ! Regional C-grid solutions use the legacy full-potential layout.
-            nphi = int(nx*ny, kind=kind(nphi))
-            npsi = int(nx*ny, kind=kind(npsi))
-            if (rank == 0) then
-                do j=1,ny
-                    do i=1,nx
-                        q = (i-1) + (j-1)*nx
-                        call VecSetValue(self%x_local, q, dble(phi(i,j)), INSERT_VALUES, ierr)
-                        q = nphi + (i-1) + (j-1)*nx
-                        call VecSetValue(self%x_local, q, dble(psi(i,j)), INSERT_VALUES, ierr)
-                    end do
-                end do
-            endif
+            end do
         endif
         call VecAssemblyBegin(self%x_local, ierr)
         call VecAssemblyEnd(self%x_local, ierr)
@@ -1273,7 +1317,7 @@ contains
     subroutine get_lhsOnZero_cgrid(self, nx, ny, phi, psi)
         class(linearSystemMat), intent(in) :: self
         integer, intent(in) :: nx, ny
-        real(kind=real_kind), intent(out) :: phi(nx,ny), psi(nx,ny)
+        real(kind=real_kind), intent(out) :: phi(:,:), psi(:,:)
         PetscInt :: localSize, low, high
         integer :: localSizeInt, totalSize, i, j, offset
         integer, allocatable :: recvcounts(:), displacements(:)
@@ -1344,17 +1388,15 @@ contains
     subroutine del_mat_cgrid(self)
         class(linearSystemMat), intent(inout) :: self
         call MatDestroy(self%A, ierr)
-        call MatDestroy(self%normalA, ierr)
+        if (self%normalA_ready) call MatDestroy(self%normalA, ierr)
         call VecDestroy(self%x_local, ierr)
         call VecDestroy(self%y_local, ierr)
-        call VecDestroy(self%normal_rhs, ierr)
+        if (self%normalRhs_ready) call VecDestroy(self%normal_rhs, ierr)
         call KSPDestroy(self%ksp, ierr)
     end subroutine del_mat_cgrid
 
     !=======================================================================
-    ! Solve the distributed normal equations associated with the rectangular
-    ! least-squares system.  GAMG preconditions the scalar-potential operator
-    ! and avoids the unpreconditioned LSQR iteration bottleneck.
+    ! Solve either the rectangular system (LSQR) or its normal equations (CG/GAMG).
     !=======================================================================
     subroutine solve_system(self, maxIter, relTol, absTol, divTol)
         ! Solve the least-squares problem with PETSc and check the residual norm.
@@ -1396,12 +1438,42 @@ contains
             ierr)
         if (ierr /= 0) error stop "KSPSetTolerances failed"
 
+        if (config%verbose) then
+            ! Measure the seed against the face equations. This diagnostic
+            ! is independent of the stopping test chosen by PETSc.
+            block
+                Vec :: residual
+                PetscReal :: rhs_norm, seed_norm
+                call VecDuplicate(self%y_local, residual, ierr)
+                if (ierr /= 0) error stop "VecDuplicate seed residual failed"
+                call MatMult(self%A, self%x_local, residual, ierr)
+                if (ierr /= 0) error stop "MatMult seed residual failed"
+                call VecAXPY(residual, -1.0d0, self%y_local, ierr)
+                if (ierr /= 0) error stop "VecAXPY seed residual failed"
+                call VecNorm(residual, NORM_2, seed_norm, ierr)
+                if (ierr /= 0) error stop "VecNorm seed residual failed"
+                call VecNorm(self%y_local, NORM_2, rhs_norm, ierr)
+                if (ierr /= 0) error stop "VecNorm RHS failed"
+                call VecDestroy(residual, ierr)
+                if (rank == 0 .and. rhs_norm > 0) write(*,'(A,ES14.6)') &
+                    'PROFILE initial ||Ax-b||/||b||: ', seed_norm/rhs_norm
+            end block
+        endif
+
         if (rank == 0) then
-            write(*,*) "Now solving the GAMG-preconditioned normal equations"
-        end if
+            if (trim(adjustl(config%solver_type)) == 'lsqr') then
+                write(*,*) "Now solving the rectangular system with LSQR"
+            else
+                write(*,*) "Now solving the GAMG-preconditioned normal equations"
+            endif
+        endif
 
         t_solve = MPI_Wtime()
-        call KSPSolve(self%ksp, self%normal_rhs, self%x_local, ierr)
+        if (trim(adjustl(config%solver_type)) == 'lsqr') then
+            call KSPSolve(self%ksp, self%y_local, self%x_local, ierr)
+        else
+            call KSPSolve(self%ksp, self%normal_rhs, self%x_local, ierr)
+        endif
         if (ierr /= 0) error stop "KSPSolve failed"
 
         call VecNorm( &
@@ -1411,7 +1483,8 @@ contains
         if (rank == 0) then
             call KSPGetIterationNumber(self%ksp, its, ierr)
             write(*,*) "Solution vector 2-norm:", solution_norm, " iterations=", its
-            if (config%verbose) write(*,'(A,F10.3,A)') 'PROFILE CG/GAMG solve: ', MPI_Wtime()-t_solve, ' s'
+            if (config%verbose) write(*,'(A,F10.3,A)') &
+                'PROFILE '//trim(config%solver_type)//' solve: ', MPI_Wtime()-t_solve, ' s'
         end if
 
     end subroutine solve_system

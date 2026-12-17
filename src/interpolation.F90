@@ -1,8 +1,176 @@
-! Bilinear interpolation between coarse and fine spherical grid coordinates.
+! Interpolation between spherical grid levels and staggered velocity locations.
 module interpolation
     use kinds
+    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
     implicit none
+
+    type, private :: axis_stencil
+        integer :: idx(4), n, left, right
+        real(real_kind) :: weight(4), fraction
+    end type
+    private :: make_stencil, sample_line, corner_longitudes
+
     contains
+
+    ! Return the midpoint after each sample, including the last-to-first
+    ! interval only for a periodic line. Never reach across a dry point.
+    pure function midpoints(values, wet, order, periodic) result(faces)
+        real(real_kind), intent(in) :: values(:)
+        logical, intent(in) :: wet(:), periodic
+        integer, intent(in) :: order
+        real(real_kind) :: faces(size(values)-merge(0,1,periodic))
+        logical :: valid(size(values))
+        integer :: i, ip, im, ipp, n
+
+        n = size(values)
+        valid = wet .and. ieee_is_finite(values)
+        do i = 1, size(faces)
+            ip = mod(i,n)+1
+            if (valid(i) .and. valid(ip)) then
+                faces(i) = 0.5_real_kind*(values(i)+values(ip))
+                if (order /= 4 .or. n < 4) cycle
+                if (.not. periodic .and. (i == 1 .or. ip == n)) cycle
+                im = modulo(i-2,n)+1
+                ipp = mod(ip,n)+1
+                if (valid(im) .and. valid(ipp)) &
+                    faces(i) = (9*(values(i)+values(ip))-values(im)-values(ipp))/16
+            else if (valid(i)) then
+                faces(i) = values(i)
+            else if (valid(ip)) then
+                faces(i) = values(ip)
+            else
+                faces(i) = 0.0_real_kind
+            endif
+        end do
+    end function midpoints
+
+    ! Build the Lagrange weights once per target coordinate, not per cell.
+    ! Nonperiodic ends use a one-sided stencil; longitude wraps in radians.
+    pure function make_stencil(axis, target, order, periodic) result(s)
+        real(real_kind), intent(in) :: axis(:), target
+        integer, intent(in) :: order
+        logical, intent(in) :: periodic
+        type(axis_stencil) :: s
+        real(real_kind), parameter :: period = 2*acos(-1.0_real_kind)
+        real(real_kind) :: x, points(4), right_x
+        integer :: n, first, k, l, pos
+
+        n = size(axis)
+        x = target
+        if (periodic) x = axis(1) + modulo(target-axis(1), period)
+        s%left = max(1, min(count(axis <= x), n-merge(0,1,periodic)))
+        s%right = mod(s%left,n)+1
+        right_x = axis(s%right)
+        if (s%right == 1) right_x = right_x + period
+        s%fraction = (x-axis(s%left))/(right_x-axis(s%left))
+        s%n = min(order, n)
+        if (s%n == 3) s%n = 2
+        first = s%left - merge(1,0,s%n == 4)
+        if (.not. periodic) first = max(1, min(first,n-s%n+1))
+        do k = 1, s%n
+            pos = first+k-1
+            s%idx(k) = modulo(pos-1,n)+1
+            points(k) = axis(s%idx(k)) + period*((pos-s%idx(k))/n)
+        end do
+        s%weight = 1.0_real_kind
+        do k = 1, s%n
+            do l = 1, s%n
+                if (l /= k) s%weight(k) = s%weight(k)*(x-points(l))/(points(k)-points(l))
+            end do
+        end do
+    end function make_stencil
+
+    pure function sample_line(values, wet, s) result(value)
+        real(real_kind), intent(in) :: values(:)
+        logical, intent(in) :: wet(:)
+        type(axis_stencil), intent(in) :: s
+        real(real_kind) :: value
+        integer :: k
+
+        if (all(wet(s%idx(:s%n)))) then
+            value = 0.0_real_kind
+            do k = 1, s%n
+                value = value + s%weight(k)*values(s%idx(k))
+            end do
+        else if (wet(s%left) .and. wet(s%right)) then
+            value = values(s%left) + s%fraction*(values(s%right)-values(s%left))
+        else if (wet(s%left)) then
+            value = values(s%left)
+        else if (wet(s%right)) then
+            value = values(s%right)
+        else
+            value = 0.0_real_kind
+        endif
+    end function sample_line
+
+    subroutine prolong_latlon(lon, lat, field, wet, fine_lon, fine_lat, fine, order, periodic)
+        real(real_kind), intent(in) :: lon(:), lat(:), field(:,:), fine_lon(:), fine_lat(:)
+        logical, intent(in) :: wet(:,:), periodic
+        integer, intent(in) :: order
+        real(real_kind), intent(out) :: fine(:,:)
+        type(axis_stencil) :: s
+        real(real_kind), allocatable :: work(:,:)
+        logical, allocatable :: valid(:,:), work_wet(:,:)
+        integer :: i, j
+
+        allocate(work(size(fine_lon),size(lat)), work_wet(size(fine_lon),size(lat)))
+        valid = wet .and. ieee_is_finite(field)
+        do i = 1, size(fine_lon)
+            s = make_stencil(lon, fine_lon(i), order, periodic)
+            do j = 1, size(lat)
+                work(i,j) = sample_line(field(:,j),valid(:,j),s)
+                work_wet(i,j) = valid(s%left,j) .or. valid(s%right,j)
+            end do
+        end do
+        do j = 1, size(fine_lat)
+            s = make_stencil(lat, fine_lat(j), order, .false.)
+            do i = 1, size(fine_lon)
+                fine(i,j) = sample_line(work(i,:),work_wet(i,:),s)
+            end do
+        end do
+    end subroutine prolong_latlon
+
+    pure function corner_longitudes(lon, periodic) result(x)
+        real(real_kind), intent(in) :: lon(:)
+        logical, intent(in) :: periodic
+        real(real_kind) :: x(size(lon)-merge(0,1,periodic))
+        integer :: n
+
+        n = size(lon)
+        x(:n-1) = 0.5_real_kind*(lon(:n-1)+lon(2:))
+        if (periodic) x(n) = 0.5_real_kind*(lon(n)+lon(1)+2*acos(-1.0_real_kind))
+    end function corner_longitudes
+
+    subroutine prolong_potentials(lon, lat, phi, psi, wet, fine_lon, fine_lat, fine_phi, fine_psi, order, periodic)
+        real(real_kind), intent(in) :: lon(:), lat(:), phi(:,:), psi(:,:), fine_lon(:), fine_lat(:)
+        logical, intent(in) :: wet(:,:), periodic
+        integer, intent(in) :: order
+        real(real_kind), intent(out) :: fine_phi(:,:), fine_psi(:,:)
+        logical, allocatable :: corners(:,:)
+        integer :: nx, ny, fx, fy
+
+        call prolong_latlon(lon, lat, phi, wet, fine_lon, fine_lat, fine_phi, order, periodic)
+
+        ! Psi is at (i+1/2,j+1/2). The final storage row is padding, not
+        ! a zero-valued boundary condition on the streamfunction.
+        nx = size(lon)-merge(0,1,periodic)
+        fx = size(fine_lon)-merge(0,1,periodic)
+        ny = size(lat)-1
+        fy = size(fine_lat)-1
+        corners = wet(:,:ny) .and. wet(:,2:)
+        corners = corners .and. cshift(corners,1,dim=1)
+        fine_psi = 0
+        call prolong_latlon(corner_longitudes(lon,periodic), 0.5_real_kind*(lat(:ny)+lat(2:)), &
+                            psi(:nx,:ny), corners(:nx,:), corner_longitudes(fine_lon,periodic), &
+                            0.5_real_kind*(fine_lat(:fy)+fine_lat(2:)), fine_psi(:fx,:fy), order, periodic)
+        if (periodic) then
+            ! Match the pole constraints and both gauges in the fine system.
+            fine_phi(:,1) = sum(fine_phi(:,1))/size(fine_lon)
+            fine_phi(:,fy+1) = sum(fine_phi(:,fy+1))/size(fine_lon)
+            fine_phi = fine_phi - fine_phi(1,1)
+            fine_psi(:,:fy) = fine_psi(:,:fy) - fine_psi(1,1)
+        endif
+    end subroutine prolong_potentials
 
     subroutine blinearInterpolation(coarse_LAT, coarse_LON, fine_LAT, fine_LON, coarse_field, fine_field)
         ! Interpolate a two-dimensional field using curvilinear grid cells.

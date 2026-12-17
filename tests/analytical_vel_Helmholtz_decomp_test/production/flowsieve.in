@@ -37,8 +37,11 @@ verbose      = .true.
 ncoarse_levels = 3               ! Global periodic hierarchy: 4 -> 2 -> 1.
 max_iterations = 20000           ! CG/GAMG iteration limit.
 abs_tol        = 1d-15
-rel_tol        = 1d-8
+rel_tol        = 1d-11
 div_tol        = 1d8
+regularization = 0d0
+solver_type    = 'lsqr'
+pole_constraint_weight = 1d0
 /
 
 &runtime

@@ -133,7 +133,7 @@ module read_write
         integer :: ncerr, file_id, lon_varid, lat_varid
         integer :: i, j
         real(kind=real_kind), allocatable :: lon(:,:), lat(:,:)
-        real(kind=real_kind) :: dlon, dlat, lon_scale, lat_scale, swap_value
+        real(kind=real_kind) :: dlon, dlat, lon_scale, lat_scale
 
         !---- Open file
         file_netcdf = trim(adjustl(path)) // '/' // trim(adjustl(field_filename))
@@ -168,13 +168,8 @@ module read_write
         ! internally and reverse fields back when writing diagnostics.
         latitude_reversed = (lat(1,1) > lat(1,nyu))
         if (latitude_reversed) then
-            do j = 1, nyu/2
-                do i = 1, nxu
-                    swap_value = lat(i,j)
-                    lat(i,j) = lat(i,nyu-j+1)
-                    lat(i,nyu-j+1) = swap_value
-                end do
-            end do
+            call reverse_y(lat)
+            if (config%longitude_is_2d) call reverse_y(lon)
         endif
         if (config%domain_type == 'global') then
             dlon = 2.0_real_kind * acos(-1.0_real_kind) / real(nxu,real_kind)
@@ -413,7 +408,7 @@ module read_write
     end subroutine reverse_y
 
     subroutine reverse_helmholtz_output_latitude()
-        ! Restore the input latitude ordering before writing decomposition data.
+        ! Convert between input latitude order and the internal ascending order.
         integer :: field_count, z_count
         do field_count = 1, num_vector2D_fields
             call reverse_y(phi2D_fields(:,:,field_count))
@@ -746,6 +741,8 @@ module read_write
                    timevar_id, latvar_id, lonvar_id, zvar_id, field_count, numvars, var_index, counter
         integer :: xu_dim_id, yu_dim_id, xv_dim_id, yv_dim_id, xpsi_dim_id, ypsi_dim_id
         integer :: coords_phi(3), coords_psi(3), coords_u(3), coords_v(3)
+        integer :: first_y, last_y, stride_y
+        real(real_kind) :: coordinate_scale
     
         character(len=longname_len) :: att_names(2), att_values(2)
         character(len=varname_len) :: varname
@@ -1002,30 +999,25 @@ module read_write
                  count = (/1/))
         if(ncerr /= nf90_noerr) call handle_err(ncerr, 'time co-ordinate vals')
 
-        if (trim(adjustl(config%coordinate_units)) == 'degrees') then
-            if (config%longitude_is_2d) then
-                ncerr = nf90_put_var(file_id, lonvar_id, grid_lon * 180.0_real_kind / acos(-1.0_real_kind))
-            else
-                ncerr = nf90_put_var(file_id, lonvar_id, grid_lon(:,1) * 180.0_real_kind / acos(-1.0_real_kind))
-            endif
-            if (config%latitude_is_2d) then
-                ncerr = nf90_put_var(file_id, latvar_id, grid_lat * 180.0_real_kind / acos(-1.0_real_kind))
-            else
-                ncerr = nf90_put_var(file_id, latvar_id, grid_lat(1,:) * 180.0_real_kind / acos(-1.0_real_kind))
-            endif
+        ! The fields have been restored to the input order. Write their
+        ! coordinate axes in the same order without modifying the solver grid.
+        first_y = merge(nyu,1,latitude_reversed)
+        last_y = merge(1,nyu,latitude_reversed)
+        stride_y = merge(-1,1,latitude_reversed)
+        coordinate_scale = 1.0_real_kind
+        if (config%coordinate_units == 'degrees') coordinate_scale = 180.0_real_kind/acos(-1.0_real_kind)
+        if (config%longitude_is_2d) then
+            ncerr = nf90_put_var(file_id, lonvar_id, grid_lon(:,first_y:last_y:stride_y)*coordinate_scale)
         else
-            if (config%longitude_is_2d) then
-                ncerr = nf90_put_var(file_id, lonvar_id, grid_lon)
-            else
-                ncerr = nf90_put_var(file_id, lonvar_id, grid_lon(:,1))
-            endif
-            if (config%latitude_is_2d) then
-                ncerr = nf90_put_var(file_id, latvar_id, grid_lat)
-            else
-                ncerr = nf90_put_var(file_id, latvar_id, grid_lat(1,:))
-            endif
+            ncerr = nf90_put_var(file_id, lonvar_id, grid_lon(:,1)*coordinate_scale)
         endif
-        if(ncerr /= nf90_noerr) call handle_err(ncerr, 'writing horizontal coordinate values')
+        if (ncerr /= nf90_noerr) call handle_err(ncerr, 'writing longitude values')
+        if (config%latitude_is_2d) then
+            ncerr = nf90_put_var(file_id, latvar_id, grid_lat(:,first_y:last_y:stride_y)*coordinate_scale)
+        else
+            ncerr = nf90_put_var(file_id, latvar_id, grid_lat(1,first_y:last_y:stride_y)*coordinate_scale)
+        endif
+        if (ncerr /= nf90_noerr) call handle_err(ncerr, 'writing latitude values')
 
         ! Start writing variables
         var_index = 1
@@ -1288,6 +1280,7 @@ module read_write
             end do
         end do
 
+        if (latitude_reversed) call reverse_helmholtz_output_latitude()
         ncerr = nf90_close(file_id)
         print *, 'closed file  ', trim(adjustl(filename)), ' ... '
 

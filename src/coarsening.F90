@@ -6,12 +6,16 @@ module coarsening
     logical:: verbose
 
     contains
-    subroutine coarsenField(nx, ny, factor, field, cellArea, outField, fieldWithPadding_out, cellAreaWithPadding_out)
+    subroutine coarsenField(nx, ny, factor, field, cellArea, outField, fieldWithPadding_out, cellAreaWithPadding_out, &
+                            pole_aligned)
         ! Area-weight a scalar field onto a coarser grid and retain padding.
 #include "config.h"
         integer, intent(in):: nx, ny, factor
         real(kind=real_kind), intent(in) :: field(nx,  ny), cellArea(nx, ny)
         real(kind=real_kind), allocatable, intent(out) :: outField(:,:)
+        logical, optional, intent(in) :: pole_aligned
+        logical :: split_rows
+        real(real_kind) :: weights(factor,factor+1)
         
         ! local variables
         integer :: coarse_nx, coarse_ny, pad_x1, pad_x2, pad_y1, pad_y2, ierr
@@ -91,14 +95,33 @@ module coarsening
             cellAreaWithPadding(:, i) = cellAreaWithPadding(:, pad_y1+ny) 
         end do
 
+        split_rows = .false.
+        if (present(pole_aligned)) split_rows = pole_aligned .and. mod(factor,2) == 0
+        if (split_rows) then
+            ! When both poles are grid points, adjacent coarse bands share
+            ! half of the fine row on their boundary. Do not duplicate poles.
+            cellAreaWithPadding(:,:pad_y1) = 0
+            cellAreaWithPadding(:,pad_y1+ny+1:) = 0
+        endif
         is = 1
         do i = 1, coarse_nx
             ie = is + factor-1
             js = 1
             do j = 1, coarse_ny
                 je = js + factor-1
-                outField(i,j) = sum(fieldWithPadding(is:ie, js:je) * cellAreaWithPadding(is:ie, js:je))/ &
-                                & sum(cellAreaWithPadding(is:ie, js:je))
+                if (split_rows) then
+                    ! The padded block is half a fine row north of its node.
+                    weights = 0
+                    weights(:,2:) = cellAreaWithPadding(is:ie,js:je)
+                    if (js > 1) weights(:,1) = cellAreaWithPadding(is:ie,js-1)
+                    weights(:,[1,factor+1]) = 0.5_real_kind*weights(:,[1,factor+1])
+                    outField(i,j) = sum(fieldWithPadding(is:ie,js:je)*weights(:,2:))
+                    if (js > 1) outField(i,j) = outField(i,j) + sum(fieldWithPadding(is:ie,js-1)*weights(:,1))
+                    outField(i,j) = outField(i,j)/sum(weights)
+                else
+                    outField(i,j) = sum(fieldWithPadding(is:ie, js:je) * cellAreaWithPadding(is:ie, js:je))/ &
+                                    sum(cellAreaWithPadding(is:ie, js:je))
+                endif
                 js = je + 1
             end do
             is = ie + 1
