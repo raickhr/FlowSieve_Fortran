@@ -1274,35 +1274,71 @@ contains
         class(linearSystemMat), intent(in) :: self
         integer, intent(in) :: nx, ny
         real(kind=real_kind), intent(out) :: phi(nx,ny), psi(nx,ny)
-        Vec :: sol_globalOnZero
-        VecScatter :: gather
-        PetscScalar, pointer :: values(:)
-        PetscInt :: globalSize, i, j, offset
-        nullify(values)
-        call VecScatterCreateToZero(self%x_local, gather, sol_globalOnZero, ierr)
-        call VecScatterBegin(gather, self%x_local, sol_globalOnZero, INSERT_VALUES, SCATTER_FORWARD, ierr)
-        call VecScatterEnd(gather, self%x_local, sol_globalOnZero, INSERT_VALUES, SCATTER_FORWARD, ierr)
+        PetscInt :: localSize, low, high
+        integer :: localSizeInt, totalSize, i, j, offset
+        integer, allocatable :: recvcounts(:), displacements(:)
+        real(kind=real_kind), allocatable :: localValues(:), gathered(:)
+        PetscInt, allocatable :: localIndices(:)
+        PetscScalar, allocatable :: localPetscValues(:)
+
+        ! Avoid VecScatterCreateToZero, which faults with the Intel PETSc
+        ! stack on KUMO for this distributed vector. VecGetArray also returns
+        ! an error for the installed PETSc build, so fetch the owned entries
+        ! with the supported indexed interface and copy them before MPI.
+        call VecGetLocalSize(self%x_local, localSize, ierr)
+        if (ierr /= 0) error stop 'VecGetLocalSize failed'
+        localSizeInt = int(localSize)
+        allocate(localValues(localSizeInt))
+        allocate(localIndices(localSizeInt), localPetscValues(localSizeInt))
+        call VecGetOwnershipRange(self%x_local, low, high, ierr)
+        if (ierr /= 0) error stop 'VecGetOwnershipRange solution failed'
+        do i = 1, localSizeInt
+            localIndices(i) = low + i - 1
+        end do
+        call VecGetValues(self%x_local, localSize, localIndices, localPetscValues, ierr)
+        if (ierr /= 0) error stop 'VecGetValues local solution failed'
+        localValues = real(localPetscValues, kind=real_kind)
+
+        allocate(recvcounts(size_nprocs), displacements(size_nprocs))
+        call MPI_Gather(localSizeInt, 1, MPI_INTEGER, recvcounts, 1, MPI_INTEGER, &
+                        MASTER, MPI_COMM_WORLD, ierr)
+        if (ierr /= 0) error stop 'MPI_Gather solution sizes failed'
+
+        displacements = 0
         if (rank == 0) then
-            call VecGetSize(sol_globalOnZero, globalSize, ierr)
-            if (globalSize /= nx*ny+nx*(ny-1)) error stop 'unexpected C-grid solution size'
-            call VecGetArrayRead(sol_globalOnZero, values, ierr)
+            do i = 2, size_nprocs
+                displacements(i) = displacements(i-1) + recvcounts(i-1)
+            end do
+            totalSize = sum(recvcounts)
+            allocate(gathered(totalSize))
+        else
+            allocate(gathered(1))
+        end if
+
+        call MPI_Gatherv(localValues, localSizeInt, MPI_DOUBLE_PRECISION, gathered, &
+                         recvcounts, displacements, MPI_DOUBLE_PRECISION, &
+                         MASTER, MPI_COMM_WORLD, ierr)
+        if (ierr /= 0) error stop 'MPI_Gatherv solution failed'
+
+        if (rank == 0) then
+            if (totalSize /= nx*ny+nx*(ny-1)) error stop 'unexpected C-grid solution size'
             phi = 0.0_real_kind
             psi = 0.0_real_kind
             do j=1,ny
                 do i=1,nx
-                    phi(i,j) = real(values((i-1)+(j-1)*nx+1),kind=real_kind)
+                    phi(i,j) = gathered((i-1)+(j-1)*nx+1)
                 end do
             end do
             offset = nx*ny
             do j=1,ny-1
                 do i=1,nx
-                    psi(i,j) = real(values(offset+(i-1)+(j-1)*nx+1),kind=real_kind)
+                    psi(i,j) = gathered(offset+(i-1)+(j-1)*nx+1)
                 end do
             end do
-            call VecRestoreArrayRead(sol_globalOnZero, values, ierr)
+            deallocate(gathered)
         endif
-        call VecScatterDestroy(gather, ierr)
-        call VecDestroy(sol_globalOnZero, ierr)
+
+        deallocate(localValues, localIndices, localPetscValues, recvcounts, displacements)
     end subroutine get_lhsOnZero_cgrid
 
     subroutine del_mat_cgrid(self)

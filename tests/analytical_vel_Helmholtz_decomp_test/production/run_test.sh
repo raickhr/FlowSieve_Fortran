@@ -23,13 +23,14 @@ GRID_TYPE=${GRID_TYPE:-C}
 MPI_OUTPUT=${MPI_OUTPUT:-$TEST_DIR/flowsieve_mpi.out}
 
 activate_python_environment() {
+    # Conda activation hooks may reference intentionally unset variables.
+    set +u
     if [[ -f "$CONDA_INIT_SCRIPT" ]]; then
-        set +u
         # shellcheck disable=SC1090
         source "$CONDA_INIT_SCRIPT"
         local init_status=$?
-        set -u
         if [[ "$init_status" -ne 0 ]]; then
+            set -u
             return "$init_status"
         fi
     fi
@@ -39,14 +40,11 @@ activate_python_environment() {
             source /opt/anaconda3/etc/profile.d/conda.sh
         else
             echo "conda was not found; cannot activate $CONDA_ENV" >&2
+            set -u
             exit 1
         fi
     fi
     eval "$(conda shell.bash hook)"
-    # Some Conda deactivate hooks reference optional variables without a
-    # default.  Temporarily disable nounset so those hooks remain compatible
-    # with this script's strict-mode error handling.
-    set +u
     conda activate "$CONDA_ENV"
     local conda_status=$?
     set -u

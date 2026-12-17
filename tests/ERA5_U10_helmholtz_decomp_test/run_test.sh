@@ -24,13 +24,16 @@ if [[ ! -f "$TEST_DIR/INPUT/ERA5_test.nc" ]]; then
 fi
 
 activate_python_environment() {
+    # Conda activation hooks may reference intentionally unset variables.
+    set +u
     if [[ -f "$CONDA_INIT_SCRIPT" ]]; then
-        set +u
         # shellcheck disable=SC1090
         source "$CONDA_INIT_SCRIPT"
         local init_status=$?
-        set -u
-        [[ "$init_status" -eq 0 ]] || return "$init_status"
+        if [[ "$init_status" -ne 0 ]]; then
+            set -u
+            return "$init_status"
+        fi
     fi
     if ! command -v conda >/dev/null 2>&1; then
         if [[ -f /opt/anaconda3/etc/profile.d/conda.sh ]]; then
@@ -38,11 +41,11 @@ activate_python_environment() {
             source /opt/anaconda3/etc/profile.d/conda.sh
         else
             echo "conda was not found; cannot activate $CONDA_ENV" >&2
+            set -u
             exit 1
         fi
     fi
     eval "$(conda shell.bash hook)"
-    set +u
     conda activate "$CONDA_ENV"
     local conda_status=$?
     set -u
@@ -71,6 +74,17 @@ if [[ -z "$MPIEXEC_PATH" || ! -x "$MPIEXEC_PATH" ]]; then
     echo "MPI launcher not found after Conda deactivation: $MPIEXEC" >&2
     exit 1
 fi
+
+# Keep MPI-rank comparisons reproducible: one OpenMP/MKL thread per pinned
+# core, with Intel MPI binding each rank to a single core.
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
+export OMP_PROC_BIND=${OMP_PROC_BIND:-close}
+export OMP_PLACES=${OMP_PLACES:-cores}
+export MKL_NUM_THREADS=${MKL_NUM_THREADS:-1}
+export MKL_DYNAMIC=${MKL_DYNAMIC:-FALSE}
+export I_MPI_PIN=${I_MPI_PIN:-1}
+export I_MPI_PIN_DOMAIN=${I_MPI_PIN_DOMAIN:-core}
+
 mkdir -p "$TEST_DIR/OUTPUT"
 (cd "$TEST_DIR" && "$MPIEXEC_PATH" -n "$MPI_NPROCS" "$FLOWSEIVE_EXE" < flowsieve.in)
 
