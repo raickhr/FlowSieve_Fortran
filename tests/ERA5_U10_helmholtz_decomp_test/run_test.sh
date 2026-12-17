@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Read an existing ERA5 fixture, run the prebuilt solver in the case
+# directory and diagnose its first time record. TEST_DIR can isolate a run.
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
@@ -25,6 +27,7 @@ if [[ ! -f "$TEST_DIR/INPUT/ERA5_test.nc" ]]; then
 fi
 
 activate_python_environment() {
+    # Use Conda for ncdump and plotting, never to select the Fortran MPI runtime.
     # Conda activation hooks may reference intentionally unset variables.
     set +u
     if [[ -f "$CONDA_INIT_SCRIPT" ]]; then
@@ -60,6 +63,7 @@ activate_python_environment
 ncdump -h "$TEST_DIR/INPUT/ERA5_test.nc" > "$TEST_DIR/ERA5_test.ncdump.txt"
 echo "ERA5 metadata saved to $TEST_DIR/ERA5_test.ncdump.txt"
 
+# Unwind mpiNetCDF and (on Kumo) base before resolving the MPI launcher.
 echo "[2/3] Deactivating Conda and running production decomposition with $MPI_NPROCS MPI processes"
 for ((deactivate_index=1; deactivate_index<=CONDA_DEACTIVATE_COUNT; deactivate_index++)); do
     set +u

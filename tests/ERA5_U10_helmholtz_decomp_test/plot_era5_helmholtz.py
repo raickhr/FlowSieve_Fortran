@@ -12,6 +12,7 @@ EARTH_RADIUS = 6_370_000.0
 
 
 def _read_a_grid(variable, time_index: int = 0) -> np.ndarray:
+    """Return one collocated field in (longitude, latitude) order."""
     values = np.asarray(variable[:])
     if values.ndim == 3:
         values = values[time_index, :, :]
@@ -24,6 +25,7 @@ def _read_a_grid(variable, time_index: int = 0) -> np.ndarray:
 def _a_to_c(u: np.ndarray, v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Interpolate A-grid winds to C-grid faces, wrapping longitude.
 
+    Keep this two-point diagnostic stencil fixed across solver orders.
     The exact-pole eastward component is undefined in longitude and is not
     used by the interior conservative divergence/curl stencil.
     """
@@ -95,6 +97,7 @@ def _diagnostics(u: np.ndarray, v: np.ndarray, lon: np.ndarray, lat: np.ndarray)
 
 
 def _symmetric_norm(field: np.ndarray):
+    """Center a color scale on zero using the largest finite magnitude."""
     from matplotlib.colors import TwoSlopeNorm
 
     finite = field[np.isfinite(field)]
@@ -103,6 +106,7 @@ def _symmetric_norm(field: np.ndarray):
 
 
 def _rms_norm(rms: float):
+    """Show reconstruction errors on a symmetric scale of ten RMS values."""
     from matplotlib.colors import TwoSlopeNorm
 
     limit = max(10.0 * rms, np.finfo(float).eps)
@@ -110,6 +114,7 @@ def _rms_norm(rms: float):
 
 
 def main() -> None:
+    """Compare the first ERA5 record to the saved decomposition and optionally plot it."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)

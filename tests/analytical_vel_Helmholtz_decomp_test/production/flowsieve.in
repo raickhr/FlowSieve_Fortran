@@ -35,17 +35,17 @@ verbose      = .true.
 
 &solver
 ncoarse_levels = 3               ! Global periodic hierarchy: 4 -> 2 -> 1.
-max_iterations = 20000           ! CG/GAMG iteration limit.
+max_iterations = 20000           ! PETSc iteration limit per level.
 abs_tol        = 1d-15
-rel_tol        = 1d-11
+rel_tol        = 1d-11           ! Analytical verification; the ERA5 example uses 1d-8.
 div_tol        = 1d8
 regularization = 0d0
-solver_type    = 'lsqr'
+solver_type    = 'lsqr'          ! C-grid winds bypass A-grid interpolation.
 pole_constraint_weight = 1d0
 /
 
 &runtime
-nfilter               = 1         ! Required when filtering is off.
+nfilter               = 1         ! Placeholder length below; filtering is off.
 num_iti_laplace_smooth = 10       ! Unused when land fill is disabled.
 /
 
@@ -79,7 +79,7 @@ list_coarse_factor_levels = 4, 2, 1      ! Coarse-to-fine hierarchy.
 /
 
 &filterLenList
-list_filterLength = 1                   ! Required; filtering is disabled.
+list_filterLength = 1                   ! km; ignored by this decomposition-only test.
 /
 
 &fillList

@@ -96,6 +96,7 @@ module read_write
     end subroutine infer_input_dimensions
 
     subroutine inquire_dim_length(file_id, dim_id, length)
+        ! Look up the number of points along a NetCDF dimension.
         integer, intent(in) :: file_id, dim_id
         integer, intent(out) :: length
         integer :: ncerr
@@ -104,6 +105,7 @@ module read_write
     end subroutine inquire_dim_length
 
     subroutine inquire_dim_name(file_id, dim_id, name)
+        ! Retain the source dimension name for the output grid.
         integer, intent(in) :: file_id, dim_id
         character(len=*), intent(out) :: name
         integer :: ncerr
@@ -112,6 +114,7 @@ module read_write
     end subroutine inquire_dim_name
 
     function first_configured_3d_field() result(field_name)
+        ! Select a scalar or X component for level inference; an empty name means a 2-D-only case.
         character(len=varname_len) :: field_name
         field_name = ''
         if (config%num_of_scalar3D_fields_to_read > 0) then
@@ -184,6 +187,7 @@ module read_write
                 grid_dx(i,j) = real(radius,real_kind) * max(cos(lat(i,j)), 1.0e-8_real_kind) * dlon
                 grid_dy(i,j) = real(radius,real_kind) * dlat
                 grid_cell_area(i,j) = grid_dx(i,j) * grid_dy(i,j)
+                ! The derived grid starts all wet; no coastline mask is read here.
                 grid_mask(i,j) = 1.0_real_kind
                 grid_depth(i,j) = 1.0_real_kind
                 grid_coriolis(i,j) = 2.0_real_kind * real(omega,real_kind) * sin(lat(i,j))
@@ -399,6 +403,7 @@ module read_write
     end subroutine reverse_input_fields_latitude
 
     subroutine reverse_y(field)
+        ! Reverse the latitude index of one horizontal slice without changing longitude order.
         real(kind=real_kind), intent(inout) :: field(:,:)
         real(kind=real_kind), allocatable :: work(:,:)
         allocate(work(size(field,1),size(field,2)))

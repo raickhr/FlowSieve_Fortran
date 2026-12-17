@@ -81,6 +81,7 @@ module interpolation
     end function make_stencil
 
     pure function sample_line(values, wet, s) result(value)
+        ! Use the full stencil when wet, otherwise the bracketing pair, one valid neighbor or zero.
         real(real_kind), intent(in) :: values(:)
         logical, intent(in) :: wet(:)
         type(axis_stencil), intent(in) :: s
@@ -104,6 +105,7 @@ module interpolation
     end function sample_line
 
     subroutine prolong_latlon(lon, lat, field, wet, fine_lon, fine_lat, fine, order, periodic)
+        ! Interpolate a rectilinear field along longitude first, then latitude, reusing each axis stencil.
         real(real_kind), intent(in) :: lon(:), lat(:), field(:,:), fine_lon(:), fine_lat(:)
         logical, intent(in) :: wet(:,:), periodic
         integer, intent(in) :: order
@@ -131,6 +133,7 @@ module interpolation
     end subroutine prolong_latlon
 
     pure function corner_longitudes(lon, periodic) result(x)
+        ! Place psi halfway between longitudes, including the seam interval only on the global grid.
         real(real_kind), intent(in) :: lon(:)
         logical, intent(in) :: periodic
         real(real_kind) :: x(size(lon)-merge(0,1,periodic))
@@ -142,6 +145,7 @@ module interpolation
     end function corner_longitudes
 
     subroutine prolong_potentials(lon, lat, phi, psi, wet, fine_lon, fine_lat, fine_phi, fine_psi, order, periodic)
+        ! Build the next solve's initial guess on distinct center (phi) and corner (psi) grids.
         real(real_kind), intent(in) :: lon(:), lat(:), phi(:,:), psi(:,:), fine_lon(:), fine_lat(:)
         logical, intent(in) :: wet(:,:), periodic
         integer, intent(in) :: order

@@ -44,7 +44,7 @@ module filterparallel
         end subroutine
 
         subroutine dividework()
-            ! Divide horizontal grid columns among MPI ranks.
+            ! Divide the second index (latitude) into contiguous bands; each rank spans all longitudes.
             integer :: avg_numcols, reminder, offset, counter, ncols
 
             allocate(arr_numcols_inallprocs(numtasks), &
@@ -238,6 +238,7 @@ module filterparallel
         subroutine groupUnfiltvarsForDirectFiltering(unfiltvars, nx, ny, nvars, &
             &                      west_cornerindex, east_cornerindex, &
             &                      south_cornerindex, north_cornerindex )
+            ! Pack a rectangular patch of scalars and raw velocity components for direct filtering.
 
             integer(kind=int_kind), intent(in) :: nx, ny, nvars, &
             &                                     west_cornerindex, east_cornerindex, &
@@ -297,6 +298,7 @@ module filterparallel
         subroutine groupUnfiltVarsForCoarseGraining(unfiltvars, nx, ny, nvars, &
             &                      west_cornerindex, east_cornerindex, &
             &                      south_cornerindex, north_cornerindex )
+            ! Pack scalars, paired potentials and vertical velocity in the order used by assignCoarseGrainedVars.
 
             integer(kind=int_kind), intent(in) :: nx, ny, nvars, &
             &                                     west_cornerindex, east_cornerindex, &

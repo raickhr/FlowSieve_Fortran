@@ -2,18 +2,11 @@
 module configurationMod
     use kinds
     use mpiwrapper
-    !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-    !
-    !  THIS MODULE IS FOR SETTING THE CONFIGURATION TO RUN THE CODE
-    !         A CONFIGURATION FILE IS PROVIDED AT RUNTIME
-    !
-    !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
     implicit none
 
-    !public
         type, public:: configuration
-            !Defining the configuration elements as a Data type
+            ! Runtime inputs plus dimensions and metadata inferred from the first file.
             character (len=pathname_len) :: InputPath  
             character (len=16) :: grid_type       ! auto, A, or C
             character (len=16) :: domain_type     ! regional or global
@@ -69,29 +62,24 @@ module configurationMod
 
             integer :: max_iterations   ! for helmholtz decomp
             real(kind=real_kind) :: abs_tol, rel_tol, div_tol
-            real(kind=real_kind) :: regularization ! diagonal shift for A^T A
+            real(kind=real_kind) :: regularization ! lambda: CG diagonal shift or LSQR penalty rows
             character(len=16) :: solver_type ! cg_gamg or lsqr
-            real(kind=real_kind) :: pole_constraint_weight
-            integer :: coarse_interpolation_order, velocity_interpolation_order
+            real(kind=real_kind) :: pole_constraint_weight ! LSQR pole and gauge row multiplier
+            integer :: coarse_interpolation_order, velocity_interpolation_order ! potentials and A-grid winds
 
             integer :: nfilter               ! number of filterlengths
-            real(kind=real_kind), allocatable :: list_filterLength(:)   ! array of the filterlength
+            real(kind=real_kind), allocatable :: list_filterLength(:)   ! filter diameters in km
 
             integer:: num_iti_laplace_smooth  ! number of iteration for laplace smoothing for extending values at land values
 
             character (len=pathname_len):: OutputPath 
         contains
-            procedure :: destruct => deallocate_vars     ! Method to delloacate variables
+            procedure :: destruct => deallocate_vars
             procedure :: construct => new_configuration
 
         end type
 
-        type(configuration):: config! object that defines run configuration
-
-        ! !This is for the constructor function for the datatype configuration
-        ! interface configuration
-        !     module procedure new_configuration
-        ! end interface
+        type(configuration):: config ! Runtime settings shared by the application modules.
 
         contains
 
@@ -99,7 +87,7 @@ module configurationMod
             ! Read all namelists and copy their values into the configuration object.
             class(configuration), intent(inout) :: self
 
-            !Defining the configuration elements as a Data type
+            ! Local variables give the namelists unqualified names such as InputPath.
             character (len=pathname_len) :: InputPath  
             character (len=16) :: grid_type, domain_type, coordinate_units
             character (len=varname_len) :: longitude_name, latitude_name
@@ -153,7 +141,7 @@ module configurationMod
 
             integer :: max_iterations ! maximum iterations for Helmholtz decomposition
             real(kind=real_kind) :: abs_tol, rel_tol, div_tol ! absolute tolerance, relative tolerance and divergence tolerance
-            real(kind=real_kind) :: regularization ! diagonal shift for A^T A
+            real(kind=real_kind) :: regularization ! zero disables either solver's penalty
             character(len=16) :: solver_type ! cg_gamg or lsqr
             real(kind=real_kind) :: pole_constraint_weight
             integer :: coarse_interpolation_order, velocity_interpolation_order
@@ -232,7 +220,7 @@ module configurationMod
                     & vector3DZ_fill_method, vector3DZ_fill_value
 
 
-            ! Explicit first-release defaults for optional automatic detection.
+            ! Defaults for omitted keys. Counts, paths and basic solver limits come from stdin.
             grid_type = 'auto'
             domain_type = 'regional'
             coordinate_units = 'degrees'
@@ -260,6 +248,8 @@ module configurationMod
             latitude_v_name = 'latitude_v'
 
             print *, 'reading configuration...'
+            ! Read groups sequentially. Counts in this header size the list
+            ! groups below; skip lists of length zero but always read fillList.
             read(*,paths)
             read(*,grid)
             read(*,fieldCounts)
@@ -525,7 +515,7 @@ module configurationMod
             ! Derive the computational grid coordinate names from the first
             ! configured vector field when per-field coordinates are supplied.
             ! For a C grid, u supplies the rho latitude and v supplies the rho
-            ! longitude; for an A grid, either component supplies both.
+            ! longitude; for an A grid, the X component supplies both.
             if (num_of_vector2D_fields_to_read > 0) then
                 if (trim(adjustl(grid_type)) == 'C') then
                     if (len_trim(self%vector2DY_xcoord_names(1)) > 0) &
@@ -598,6 +588,7 @@ module configurationMod
         end subroutine new_configuration
 
         subroutine allocate_fill_settings(ns2, ns3, nv2, nv3, sm2, sv2, sm3, sv3, x2m, x2v, y2m, y2v, x3m, x3v, y3m, y3v, z3m, z3v)
+            ! Size the fill lists from fieldCounts; default every component to harmonic filling with value zero.
             integer, intent(in) :: ns2, ns3, nv2, nv3
             character(len=16), allocatable, intent(out) :: sm2(:), sm3(:), x2m(:), y2m(:), x3m(:), y3m(:), z3m(:)
             real(kind=real_kind), allocatable, intent(out) :: sv2(:), sv3(:), x2v(:), y2v(:), x3v(:), y3v(:), z3v(:)
@@ -609,6 +600,7 @@ module configurationMod
         end subroutine allocate_fill_settings
 
         subroutine copy_fill_settings(self, sm2, sv2, sm3, sv3, x2m, x2v, y2m, y2v, x3m, x3v, y3m, y3v, z3m, z3v)
+            ! Keep the parsed per-component arrays after the local namelist variables go out of scope.
             class(configuration), intent(inout) :: self
             character(len=16), intent(in) :: sm2(:), sm3(:), x2m(:), y2m(:), x3m(:), y3m(:), z3m(:)
             real(kind=real_kind), intent(in) :: sv2(:), sv3(:), x2v(:), y2v(:), x3v(:), y3v(:), z3v(:)
@@ -626,6 +618,7 @@ module configurationMod
         end subroutine copy_fill_settings
 
         subroutine validate_grid_configuration(grid_type, domain_type, coordinate_units)
+            ! Check accepted spellings before selecting the grid, boundary and angle conversions.
             character(len=*), intent(in) :: grid_type, domain_type, coordinate_units
             character(len=16) :: normalized_grid, normalized_domain, normalized_units
 
@@ -645,6 +638,7 @@ module configurationMod
         end subroutine validate_grid_configuration
 
         subroutine validate_vertical_axis(vertical_axis_type)
+            ! Validate the axis label; the NetCDF reader determines the common level count.
             character(len=*), intent(in) :: vertical_axis_type
             character(len=16) :: normalized_axis
 

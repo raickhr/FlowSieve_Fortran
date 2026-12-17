@@ -1,22 +1,21 @@
-.. FlowSieve Fortran documentation master file, created by
-   sphinx-quickstart on Mon May 26 15:00:16 2025.
-   You can adapt this file completely to your liking, but it should at least
-   contain the root `toctree` directive.
+FlowSieve Fortran
+=================
 
-FlowSieve Fortran documentation
-===============================
+FlowSieve reads geophysical fields from NetCDF, decomposes horizontal
+velocities into curl-free and divergence-free parts, and can filter scalars
+and velocity potentials on a sphere.
 
-Add your content using ``reStructuredText`` syntax. See the
-`reStructuredText <https://www.sphinx-doc.org/en/master/usage/restructuredtext/index.html>`_
-documentation for details.
-
+Start with :doc:`Building-this-code`, then try the generated analytical case
+in :doc:`Running`. For your own data, use :doc:`Configuration` to match the
+grid, variables and solver settings to the input file.
 
 .. toctree::
    :maxdepth: 2
-   :caption: Contents:
+   :caption: Guides
 
-   About-Coarse-Graining
-   About-this-code
-   Build instructions <Building-this-code>
+   Building-this-code
+   Running
    Configuration
+   About-this-code
+   About-Coarse-Graining
    Tutorials

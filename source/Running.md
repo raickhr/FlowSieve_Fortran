@@ -1,0 +1,207 @@
+# Run FlowSieve
+
+Start at the repository root after [building the executable](Building-this-code.md).
+The analytical case generates its own input. The ERA5 case needs a local
+NetCDF file. Neither production launcher compiles the solver.
+
+## Prepare the runtime
+
+Use the Intel environment on Kumo. In a new Bash shell, run
+`source ~/myLibraries/netcdf_intel/setEnvVars.sh`. The test launchers use
+a separate Conda environment for Python. To install and check the test
+dependencies once without changing the parent shell's MPI paths:
+
+```bash
+(
+  source ~/runConda.sh
+  conda activate mpiNetCDF
+  python -m pip install -r tests/requirements.txt
+  python -c 'import numpy, netCDF4, matplotlib, cmocean'
+  command -v ncdump
+)
+```
+
+If needed, create the environment after initializing Conda, for example
+`conda create -n mpiNetCDF -c conda-forge python numpy netcdf4 matplotlib cmocean libnetcdf`.
+ERA5 needs the `ncdump` executable as well as the Python NetCDF package.
+
+Both production launchers activate Conda for preparation, deactivate
+**twice** by default (the test environment and its base layer), run MPI,
+and reactivate Conda for diagnostics. To pin the launcher before Conda
+modifies the path and use one thread per rank on Kumo:
+
+```bash
+export MPIEXEC_PATH="$(command -v mpirun)"
+export OMP_NUM_THREADS=1 OMP_PROC_BIND=close OMP_PLACES=cores
+export MKL_NUM_THREADS=1 MKL_DYNAMIC=FALSE
+export I_MPI_PIN=1 I_MPI_PIN_DOMAIN=core
+export PETSC_OPTIONS="-ksp_converged_reason"
+```
+
+Check that `MPIEXEC_PATH` points to Intel MPI, not Conda. Kumo has 18
+physical cores and 36 hardware threads. On a cluster, choose the rank count
+to fit the allocation.
+
+## Analytical test: generated C-grid winds
+
+```bash
+MPI_NPROCS=2 make analytical-full-sphere-test
+```
+
+The launcher in `tests/analytical_vel_Helmholtz_decomp_test/production/`:
+
+1. Generates `input/input.nc` using a spherical harmonic (defaults:
+   `NX=256`, `NY=128`, order `M=3`, degree `N=5`, `GRID_TYPE=C`).
+2. Runs the existing executable with the **existing** `flowsieve.in` in
+   that directory. This case selects LSQR with `rel_tol=1d-11`.
+3. Saves MPI output to `flowsieve_mpi.out` and the decomposition to
+   `output/input_phi_psi_time001.nc`.
+4. Checks the reconstruction and writes
+   `plots/production_velocity_reconstruction.png` and
+   `plots/production_decomposed_diagnostics.png`. The Python relative error
+   limit (`1e-6`) is separate from the PETSc tolerance.
+
+For the larger case on Kumo:
+
+```bash
+MPI_NPROCS=18 NX=1024 NY=512 make analytical-full-sphere-test
+```
+
+Changing `GRID_TYPE` changes the generator, not the namelist. The supplied
+analytical production case is configured for C-grid input. Use ERA5 below
+for the tested A-grid path.
+
+### Other test targets
+
+| Command | What runs |
+| --- | --- |
+| `make interpolation-test MKMF_TEMPLATE=config/mkmf/kumo-whoi-intel.mk` | Compiles and runs the interpolation checks without a NetCDF fixture or MPI launch. |
+| `make cgrid-test` | Generates a fixture and compiles a separate single-process PETSc CG/GAMG reference program. It uses `PETSC_COMM_SELF`, not the distributed solver. |
+| `make test` | Runs interpolation, standalone and analytical production tests. It does not build the production executable or run ERA5. |
+
+The standalone script does not switch Conda environments. Supply a compatible
+Python interpreter and compiler/library stack in the launching shell. Set
+`FC=mpiifx`, `NF_CONFIG`, `PETSC_PREFIX` and `NETCDF_PREFIX` to override its
+`mpifort` and Homebrew defaults. Running multiple copies of this test does
+not distribute its matrix.
+
+## ERA5 test: global 10 m winds
+
+The NetCDF input is not shipped with the repository. In
+`tests/ERA5_U10_helmholtz_decomp_test/` the launcher expects:
+
+- `INPUT/ERA5_test.nc` with `u10` and `v10` on the same grid, in
+  `(valid_time, latitude, longitude)` order. The reference grid is
+  1440 × 721 at 0.25°, longitude 0 to 359.75° without a repeated seam,
+  latitude 90° to −90°. No temperature field is needed.
+- `flowsieve.in` selecting these winds, `grid_type='A'`,
+  `domain_type='global'` and `coordinate_units='degrees'`.
+- A time coordinate with `units` and `calendar`, and wind variables with
+  `units` and `long_name`. See `ERA5_test.ncdump.txt` for an example.
+
+```bash
+era=tests/ERA5_U10_helmholtz_decomp_test
+mkdir -p "$era/INPUT"
+# Place ERA5_test.nc in that directory before launching.
+set -o pipefail
+MPI_NPROCS=18 "$era/run_test.sh" 2>&1 | tee "$era/flowsieve_mpi.out"
+```
+
+The script refreshes `ERA5_test.ncdump.txt` with `ncdump -h`, runs FlowSieve
+from the case directory and plots the first record. The [namelist](Configuration.md)
+selects unregularized LSQR, `rel_tol=1d-8` and fourth-order transfer of both
+potentials and winds.
+
+| File in the case directory | Contents |
+| --- | --- |
+| `OUTPUT/ERA5_test_phi_psi_time001.nc` | Potentials `phi_u10_v10`, `psi_u10_v10` and components `curlFree_u10`, `curlFree_v10`, `divFree_u10`, `divFree_v10`. |
+| `plots/velocity_reconstruction.png` | Original, reconstructed and difference maps for each wind component. |
+| `plots/decomposed_field_diagnostics.png` | Input divergence and curl, divergence of the divergence-free part and curl of the curl-free part. |
+
+Recompute metrics without rerunning MPI or replacing the plots:
+
+```bash
+era=tests/ERA5_U10_helmholtz_decomp_test
+(
+  source ~/runConda.sh
+  conda activate mpiNetCDF
+  python "$era/plot_era5_helmholtz.py" \
+    --input "$era/INPUT/ERA5_test.nc" \
+    --output "$era/OUTPUT/ERA5_test_phi_psi_time001.nc"
+)
+```
+
+Add `--plot-dir "$era/plots"` to redraw the plots.
+
+### Compare settings without replacing a run
+
+The scripts reuse output names. For a separate ERA5 case, copy the
+namelist and share the original input. For example, change only
+`coarse_interpolation_order` in the copy to test the initial guess while
+holding `velocity_interpolation_order` fixed.
+
+```bash
+era="$PWD/tests/ERA5_U10_helmholtz_decomp_test"
+case_dir=$(mktemp -d "$era/run.XXXXXX")
+cp "$era/flowsieve.in" "$case_dir/"
+ln -s "$era/INPUT" "$case_dir/INPUT"
+# Edit "$case_dir/flowsieve.in" here.
+set -o pipefail
+TEST_DIR="$case_dir" MPI_NPROCS=18 "$era/run_test.sh" 2>&1 | tee "$case_dir/flowsieve_mpi.out"
+```
+
+## Run the executable directly
+
+For other data, copy the closest example, edit the paths and variable names
+and create the specified `OutputPath`. Relative paths resolve against the
+**working directory**, not the location of the redirected file. For example,
+to run ERA5 without plotting:
+
+```bash
+exe="$PWD/build/FlowSieve_Fortran/FlowSieve_Fortran"
+(
+  cd tests/ERA5_U10_helmholtz_decomp_test
+  mkdir -p OUTPUT
+  mpirun -n 18 "$exe" < flowsieve.in
+)
+```
+
+The executable does not need Conda. If you activated `mpiNetCDF` and its base
+layer manually, run `conda deactivate` twice first and check `command -v mpirun`.
+A direct launch uses `-n`, not `MPI_NPROCS`.
+
+Each input `name.nc` produces `name_phi_psi_time001.nc` when
+`do_helmholtz=.true.` and `name_filt_time001.nc` when `do_filtering=.true.`.
+Later records use `002`, `003` and so on. With `do_helmholtz=.false.` the
+driver **reads** matching decomposition files from `OutputPath`.
+
+## Launcher variables
+
+| Variable | Meaning and default |
+| --- | --- |
+| `MPI_NPROCS` | MPI ranks; default `1` in both production scripts. |
+| `MPIEXEC`, `MPIEXEC_PATH` | Launcher name (default `mpirun`) or an explicit executable path, which takes precedence. |
+| `FLOWSEIVE_EXE` | Absolute path to an alternative executable. The spelling matches the scripts. |
+| `TEST_DIR` | Alternate case directory containing `flowsieve.in` and, for ERA5, `INPUT/ERA5_test.nc`. Use an absolute path. |
+| `CONDA_INIT_SCRIPT`, `CONDA_ENV` | Initialization script (default `$HOME/runConda.sh` if present) and environment (default `mpiNetCDF`). |
+| `CONDA_DEACTIVATE_COUNT` | Layers to exit before MPI. Default `2`; use `1` for a single active layer. |
+| `PYTHON` | Python command, default `python` in the activated environment. |
+| `MPI_OUTPUT` | Analytical production log path only. For an ERA5 log use `tee` as above. |
+| `PETSC_OPTIONS` | Export PETSc options such as `-ksp_converged_reason`. The analytical launcher also forwards these as arguments. |
+
+## Interpret the diagnostics
+
+- Use `verbose=.true.` to compare assembly, level, decomposition and total
+  time with the same input and rank count. The Fortran total excludes
+  Python generation and plotting.
+- Check the PETSc convergence reason at **every** level. LSQR can stop on
+  `CONVERGED_RTOL_NORMAL`. This is not a bound on wind reconstruction error.
+  Reaching `max_iterations` alone does not prove convergence.
+- For ERA5, sum the two reconstructed parts and subtract the input. Wind
+  RMS is area-weighted and excludes pole rows. The combined RMS is the
+  quadratic mean of the two component RMS values (m/s). Check absolute
+  maxima for localized errors.
+- ERA5's `divFree_divergence_l2` and `curlFree_curl_l2` are area-weighted
+  RMS values in s⁻¹. The diagnostic stencil stays fixed across interpolation
+  orders. The analytical script instead reports unnormalized L2 norms for
+  these derivatives. Compare like with like.

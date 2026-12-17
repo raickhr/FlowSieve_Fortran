@@ -42,6 +42,7 @@ module preprocess
     end subroutine laplaceSmoothLand
 
     subroutine fill2d(field, method, value)
+        ! Apply the component's fill rule to one horizontal slice; positive mask entries denote wet cells.
         real(kind=real_kind), intent(inout) :: field(:,:)
         character(len=*), intent(in) :: method
         real(kind=real_kind), intent(in) :: value

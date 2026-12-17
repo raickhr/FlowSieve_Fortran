@@ -1,3 +1,4 @@
+! The launcher runs from this case directory. Keep groups in input order.
 &paths
 InputPath  = './INPUT'
 OutputPath = './OUTPUT'
@@ -11,6 +12,7 @@ longitude_name   = 'longitude'
 latitude_name    = 'latitude'
 /
 
+! A pair of horizontal winds counts as one 2-D vector, not two scalars.
 &fieldCounts
 num_of_files_to_read           = 1
 num_of_scalar2D_fields_to_read = 0
@@ -25,6 +27,7 @@ vertdim_name       = 'level'     ! Output placeholder; input is 2-D only.
 vertical_axis_type = 'none'
 /
 
+! Decomposition only: write one potential/velocity file per input record.
 &operations
 do_land_fill = .false.
 do_helmholtz = .true.
@@ -34,17 +37,18 @@ verbose      = .true.
 
 &solver
 ncoarse_levels = 3               ! Production hierarchy: 4, 2, 1.
-max_iterations = 20000
+max_iterations = 20000            ! Limit for each grid level.
 abs_tol        = 1d-15
 rel_tol        = 1d-8
-div_tol        = 1d5
+div_tol        = 1d5               ! Read for compatibility; PETSc growth limit is fixed at 1d8.
 solver_type    = 'lsqr'
-regularization = 0d0
-pole_constraint_weight = 1d0
+regularization = 0d0              ! No penalty on the potential amplitudes.
+pole_constraint_weight = 1d0      ! Multiplier for LSQR pole and gauge equations.
 coarse_interpolation_order = 4    ! Cubic transfer of staggered potentials.
 velocity_interpolation_order = 4  ! Four-point A-to-C and C-to-A interpolation.
 /
 
+! Keep the filter count consistent with filterLenList even in this example.
 &runtime
 nfilter               = 1
 num_iti_laplace_smooth = 10
@@ -60,6 +64,7 @@ list_filenames = 'ERA5_test.nc'
 &scalar3DList
 /
 
+! X and Y entries at the same position form a pair. No vertical coordinate.
 &vector2DList
 list_vector2DX_fieldsNames = 'u10'
 list_vector2DY_fieldsNames = 'v10'
@@ -75,13 +80,14 @@ vector2DY_zcoord_names = ''
 /
 
 &coarseFactorList
-list_coarse_factor_levels = 4, 2, 1
+list_coarse_factor_levels = 4, 2, 1  ! Relative to the original grid; finish at 1.
 /
 
 &filterLenList
-list_filterLength = 1
+list_filterLength = 1               ! km; no spatial filtering in this case.
 /
 
+! The reader always consumes this group. do_land_fill is false here.
 &fillList
 vector2DX_fill_method = 'constant'
 vector2DX_fill_value = 0.0

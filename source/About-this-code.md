@@ -1,146 +1,126 @@
-# About this code
+# Program workflow
 
-FlowSieve Fortran performs spatial coarse-graining and filtering of fields on a
-spherical ocean grid. It reads ROMS-style NetCDF files, distributes work over
-MPI processes, optionally performs Helmholtz decomposition, applies an
-isotropic spherical filter, and writes the filtered fields back to NetCDF.
+FlowSieve uses one MPI job for the full calculation. Rank zero handles
+NetCDF I/O. PETSc distributes a single Helmholtz problem across ranks;
+the spatial filter uses a separate subdivision into latitude bands.
 
-## High-level workflow
-
-The executable follows this sequence:
+## From input to output
 
 ```text
-MPI initialization
-        |
-        v
-Read runtime namelists and allocate configuration
-        |
-        v
-Read and broadcast grid geometry
-        |
-        v
-Allocate field storage and distribute grid columns across MPI ranks
-        |
-        v
-For each input file and time index:
-  read selected scalar/vector fields from NetCDF
-  broadcast fields to all MPI ranks
-  optionally smooth scalar land points
-  optionally compute/read Helmholtz potentials
-  compute coarse-grained values at each owned grid point
-  gather results on the master rank
-  reconstruct filtered vector fields when Helmholtz mode is enabled
-  write filtered fields and metadata to NetCDF
-        |
-        v
-Deallocate arrays, finalize PETSc/MPI, and exit
+Initialize PETSc and MPI
+  Read namelists on rank zero → broadcast settings
+  Infer dimensions from the first file → share grid and allocate fields
+  Prepare solver levels and/or filter bands once
+  For each file and time record:
+    Read selected fields → broadcast → optional land fill
+    ├─ do_helmholtz = true: solve → reconstruct → write decomposition
+    └─ otherwise: read the saved decomposition from OutputPath
+    If do_filtering:
+      Broadcast potentials → filter assigned bands → gather on rank zero
+      Reconstruct horizontal winds → write filtered output
+  Release arrays and solver objects → finalize PETSc and MPI
 ```
 
-The execution path is controlled at runtime by the `/input/` namelist:
-`do_land_fill` enables NaN/Inf sanitization and harmonic (Laplace-based)
-land-point filling,
-`do_helmholtz` selects in-process Helmholtz decomposition, and `do_filtering`
-enables the filtering and output stage. When `do_helmholtz = .false.`, existing
-potential files are read from the configured output directory.
+The two stages called “coarse” serve different purposes. A **solver level**
+reduces the number of unknowns to get a starting guess. A **filter length**
+specifies a physical averaging scale in kilometres. The decomposition-only
+examples use three solver levels and no spatial filtering.
 
-When `do_land_fill = .true.`, the `/fillList/` namelist selects the treatment
-independently for every configured field component. Supported methods are
-`harmonic`, `nearest`, and `constant` (or `zero`). The corresponding
-`*_fill_value` supplies the replacement value for constant filling and for
-invalid values before the other methods are applied.
+## One Helmholtz solve
 
-## Module responsibilities
+For each horizontal vector and each depth, `solveByMultiGrid` follows
+the configured factors, normally `4, 2, 1`:
 
-### Program and configuration
+1. **Restrict winds.** Rank zero forms area-weighted blocks directly from
+   the original field at each factor. For pole-inclusive A grids with an
+   integral number of coarse latitude intervals, the poles stay on the poles.
+2. **Build the right-hand side.** Use native C-grid face values or transfer
+   A-grid winds to faces. Only global longitude wraps. Order 2 averages
+   neighbors. Order 4 uses `(-1, 9, 9, -1)/16` on four equally spaced
+   samples, falling back to local values at edges or invalid samples.
+3. **Initialize.** Start from zero at the coarsest level. At finer levels,
+   interpolate the preceding solution, using the actual center and corner
+   coordinates. Order 2 is linear along each axis; order 4 uses four-point
+   Lagrange interpolation. The global seed restores the pole and reference
+   constraints. This is an initial guess, not an additive correction.
+4. **Solve collectively.** Each rank stores a share of the PETSc matrix and
+   vectors. Matrix rows and solution entries need not correspond to the
+   same geographic patch. Ranks exchange information at each iteration.
+   Matrices and solver objects are reused for subsequent winds and depths.
+5. **Gather and reconstruct.** Gather the potentials to rank zero. Only
+   factor 1 is copied to the output grid. Compute face velocities using
+   the same spherical metrics as the matrix, then transfer them back to
+   centers for A-grid output.
 
-- `main.F90` is the application driver. It initializes MPI, reads the
-  configuration, loops over files and times, invokes filtering, writes output,
-  and performs cleanup.
-- `configurationMod.F90` defines the configuration type and reads the Fortran
-  namelists containing paths, dimensions, field names, filter lengths, and
-  solver tolerances.
-- `input_data_info.F90` converts configuration values into broadcast-ready
-  input metadata, including vertical level indices and time ranges.
-- `kinds.F90` centralizes integer, real, and logical kind definitions.
-- `constants.F90` contains physical/numerical constants and conversion factors.
-- `mpiwrapper.F90` provides the small MPI lifecycle wrapper used by the rest of
-  the application.
+More ranks can change the cost of an iteration, but do not guarantee fewer
+iterations. The reported starting ratio `||A x_initial - b||₂ / ||b||₂`
+measures the fit before solving. Compare the [physical diagnostics](Running.md)
+separately.
 
-### Grid and field state
+## Global C-grid equations
 
-- `gridModule.F90` owns grid dimensions and geometry such as latitude,
-  longitude, cell area, grid spacing, and Coriolis values.
-- `fields.F90` owns unfiltered input arrays, Helmholtz potential arrays,
-  filtered arrays, and MPI gather/scatter storage.
-- `preprocess.F90` performs optional Laplace smoothing of scalar values over
-  land points before filtering.
+The following describes the active `set_mat_cgrid` operator, not the
+older cell-centered routines in the same module. The sign convention for
+metric-aware differences `Dx` and `Dy` is:
 
-### NetCDF I/O
-
-- `ncdf_wrapper.F90` converts NetCDF status codes into readable fatal errors.
-- `netcdf_io.F90` contains low-level NetCDF variable, dimension, coordinate,
-  and attribute helpers.
-- `read_write.F90` implements application-level grid reads, input field reads,
-  Helmholtz potential reads/writes, and filtered output writes.
-
-### Filtering and numerical operators
-
-- `filterparallel.F90` partitions grid columns across MPI ranks, constructs
-  filter neighborhoods and kernels, gathers the required fields, applies the
-  weighted filter, and stores the results.
-- `coarsening.F90` reduces fine-grid fields and grid metrics to coarse
-  multigrid levels while retaining padded boundary information.
-- `interpolation.F90` interpolates coarse-grid fields back onto fine-grid
-  latitude/longitude locations.
-- `operators.F90` computes finite-volume/finite-difference gradients,
-  divergence, curl, and poloidal/toroidal velocity components.
-
-### Helmholtz decomposition
-
-- `helmHoltzDecomp.F90` builds and solves the PETSc linear systems for the
-  Helmholtz potentials, including matrix assembly, right-hand-side assembly,
-  solution gathering, and solver cleanup.
-- `multiGridHelmHoltz.F90` manages the hierarchy of coarsened grids and uses
-  the Helmholtz solver at each configured level. It also reconstructs vector
-  fields from filtered potentials.
-
-## Data movement and parallelism
-
-The master MPI rank reads the grid and input NetCDF fields. Grid geometry and
-input arrays are broadcast to all ranks. The horizontal grid is divided by
-columns in `filterparallel.F90`; each rank filters the columns assigned to it.
-Filtered arrays are gathered on the master rank before NetCDF output is
-written. This design keeps file I/O centralized while parallelizing the
-expensive neighborhood and kernel calculations.
-
-## Configuration flow
-
-The runtime input is read from standard input, normally by redirecting a file
-such as `tests/flowsieve.in`:
-
-```bash
-mpirun -n 4 build/FlowSieve_Fortran/FlowSieve_Fortran < tests/flowsieve.in
+```text
+u = -Dx(phi) + Dy(psi)
+v = -Dy(phi) - Dx(psi)
 ```
 
-The `/input/` namelist establishes paths, solver settings, and field counts.
-Horizontal dimensions, the number of time records, and the number of vertical
-levels are inferred from the first input file. Every available time record and
-every available vertical level is processed; no time bounds or level-index list
-is required. The subsequent namelists provide file names, field names, coarse
-factors, filter lengths, and per-field invalid-value filling methods. Counts
-must match the corresponding lists.
+The curl-free component is the negative gradient of φ. The divergence-free
+component comes from ψ. Longitude spacing in metres is proportional to the
+cosine of the evaluation latitude; the v-face metric uses the midpoint
+between latitude rows.
 
-Coordinate variable names are not hard-coded. Set `longitude_name` and
-`latitude_name` to the names used by the input file; the reader accepts either
-one-dimensional coordinates or two-dimensional curvilinear coordinates. The
-analytical test deliberately generates ROMS-style `lon_rho` and `lat_rho`
-coordinates, while MOM6-, ERA5-, GLORYS-, or user-defined names can be selected
-in the namelist without changing the source code.
+| Quantity | Location | Number in a periodic global solve |
+| --- | --- | --- |
+| φ | Centers | `nx × ny` |
+| ψ | Corners, offset by half a cell along both axes | `nx × (ny − 1)` |
+| u equations | East faces, excluding the pole rows | `nx × (ny − 2)` |
+| v equations | Faces between latitude rows | `nx × (ny − 1)` |
+| Pole equations | Differences of adjacent φ values at each pole | `2 × nx` |
+| Gauge equations | Fix the first value of each potential | `2` |
 
-## Output flow
+The final longitude face connects to the first column. The last ψ row in
+the internal rectangular field buffer is padding, not a physical sample.
+The pole constraints make φ independent of longitude at each pole. At the
+singular A-grid pole rows the output keeps the input wind in the curl-free
+component and sets the divergence-free component to zero. Adjacent rows
+are reconstructed normally.
 
-For each input time step, the program writes a filtered NetCDF file under
-`OutputPath`. The output includes filtered scalar fields, reconstructed vector
-components, coordinate variables, filter-length coordinates, and copied field
-metadata. If Helmholtz processing is enabled, intermediate potential files are
-also written or read from the configured output directory.
+### Solver choices
+
+- **LSQR** works directly on the rectangular system with normalized
+  velocity rows and corresponding right-hand sides. It does not form
+  the normal matrix. A positive regularization λ appends √λ times the
+  identity with zero targets.
+- **CG/GAMG** forms the normal system
+  `(AᵀA + λI)x = Aᵀb` and applies conjugate gradients with PETSc's
+  algebraic multigrid preconditioner. It does not apply LSQR's row
+  normalization. GAMG's internal levels are distinct from the configured
+  grid factors.
+
+Both solvers operate on the same potential locations. The global
+constraints and regular-grid metrics are not a validated regional
+coastline formulation. See the [namelist reference](Configuration.md)
+for supported inputs and limitations.
+
+## Source map
+
+All files below are in `src/`. Start with the driver and follow the names
+in the right column when tracing a case.
+
+| Responsibility | Files | Entry points or data |
+| --- | --- | --- |
+| Program and parallel lifetime | `main.F90`, `mpiwrapper.F90` | `startMPI`, file/time loops, `stopMPI` |
+| Input settings and limits | `configurationMod.F90`, `input_data_info.F90` | `new_configuration`, `broadcast_config`, `init_inputDataInfo` |
+| Grid and field storage | `gridModule.F90`, `fields.F90` | Grid metrics, field allocation, broadcasts and gathering |
+| File I/O | `read_write.F90`, `netcdf_io.F90`, `ncdf_wrapper.F90` | `infer_input_dimensions`, `get_grid_nc`, `read_fields`, NetCDF readers, writers and errors |
+| Preprocessing | `preprocess.F90` | `laplaceSmoothLand` dispatches to `fill2d` for each slice |
+| Solver hierarchy | `multiGridHelmHoltz.F90` | `init_helmholtz`, `solveByMultiGrid`, `helmholtzDecompAllVecFields` |
+| Level transfers | `coarsening.F90`, `interpolation.F90` | `coarsenField`, `prolong_potentials`, `midpoints` |
+| PETSc systems | `helmHoltzDecomp.F90` | `set_mat_cgrid`, `set_rhs_cgrid`, `set_lhs_cgrid`, `solve_system`, `get_lhsOnZero_cgrid` |
+| Reconstruction | `operators.F90` | `getPolTorVelFD` differentiates the potentials at faces |
+| Spatial filtering | `filterparallel.F90` | `dividework`, `filter_allvars`, `get_kernel` |
+| Precision and units | `kinds.F90`, `constants.F90` | Numeric kinds, radius and physical constants |

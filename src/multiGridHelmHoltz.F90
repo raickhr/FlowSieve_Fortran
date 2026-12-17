@@ -82,21 +82,25 @@ module multiGridHelmHoltz
         end subroutine
 
         subroutine set_ncoarse_factors(n)
+            ! Count all solves in the hierarchy, including the original grid.
             integer(kind=int_kind), intent(in) :: n
             ncoarse_factors = n
         end subroutine
 
         subroutine set_coarse_factorlist(list_coarse_factor_levels)
+            ! Store the factors in solve order; each factor is relative to the original grid.
             integer, intent(in) :: list_coarse_factor_levels(:)
             factorList = list_coarse_factor_levels
         end subroutine
 
         subroutine set_maximum_iterations(n)
+            ! Set the PETSc iteration limit applied separately at each level.
             integer(kind=int_kind), intent(in) :: n
             maximum_iterations = n
         end subroutine
 
         subroutine set_tolerances(abs_tol, rel_tol, div_tol)
+            ! Store the namelist tolerances for broadcast before creating the solvers.
             real(kind=real_kind), intent(in) :: abs_tol, rel_tol, div_tol
             absolute_tolerance = abs_tol
             relative_tolerance = rel_tol
@@ -159,6 +163,7 @@ module multiGridHelmHoltz
         end subroutine
 
         subroutine del_grid(self)
+            ! Release the geometry and field buffers for one grid level.
             class(grid), intent(inout) :: self
             deallocate(self%lat, self%lon, self%wet)
             deallocate(self%centerDx, self%centerDy)
@@ -167,6 +172,7 @@ module multiGridHelmHoltz
         end subroutine
 
         subroutine set_uvel_vvelFromOrig(self, factor, org_uvel, org_vvel, org_cellArea)
+            ! Restrict each wind component directly from the original grid on the rank that supplies the RHS.
             class(grid), intent(inout) :: self
             real(kind=real_kind), intent(in) :: org_uvel(:,:), org_vvel(:,:), org_cellArea(:,:)
             
@@ -206,6 +212,7 @@ module multiGridHelmHoltz
         end subroutine
 
         subroutine set_uvel_vvel_byVal(self, uvel, vvel)
+            ! Load an already restricted pair of velocity fields and check it against this level's dimensions.
             class(grid), intent(inout) :: self
             real(kind=real_kind), intent(in) :: uvel(:,:), vvel(:,:)
 
@@ -236,6 +243,7 @@ module multiGridHelmHoltz
         end subroutine
 
         subroutine reset_uvel_vvel(self)
+            ! Release the rank-zero velocity buffers before replacing a field.
             class(grid) :: self
             if (taskid == 0) deallocate(self%uvel, self%vvel)
         end subroutine
@@ -267,7 +275,8 @@ module multiGridHelmHoltz
             deallocate(multiGrid, factorList)
         end subroutine
 
-        ! Solve the Helmholtz problem across the configured coarse levels.
+        ! Restrict winds from the input, solve from coarse to fine and use
+        ! each pair of potentials as a seed, not as an additive correction.
         subroutine solveByMultiGrid(nx, ny, uvel, vvel, cellarea, phi, psi, &
                                     max_Iter, rel_Tol, abs_Tol, div_Tol)
             integer , intent(in) :: nx, ny
@@ -331,6 +340,7 @@ module multiGridHelmHoltz
 
                 call multiGridMats(i)%getSol(multiGrid(i)%nx, multiGrid(i)%ny, crs_phi, crs_psi)
 
+                ! Only the factor-one solution has the shape of the output arrays.
                 if (taskid == 0 .and. i == nfactors) then
                     phi = crs_phi
                     psi = crs_psi

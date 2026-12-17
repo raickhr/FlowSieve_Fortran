@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Generate the source manifest and dependency rules only. The top-level
+# Makefile compiles and links in MKMF_BUILD_DIR, which must match BUILD_DIR.
 set -eu
 
 ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)

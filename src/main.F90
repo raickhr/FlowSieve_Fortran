@@ -1,3 +1,5 @@
+! Rank zero reads the namelist and NetCDF files; all ranks participate in
+! PETSc solves and, when enabled, filtering. One pass handles one time record.
 program main
 #include "config.h"
     use configurationMod
@@ -60,6 +62,7 @@ program main
 
     if (taskid == 0) print *, 'unfilt vars initialized'
 
+    ! Reuse the grid hierarchy and PETSc operators across files, times and depths.
     if (config%do_helmholtz) then
         t_phase = MPI_Wtime()
         call init_helmholtz()
@@ -67,6 +70,7 @@ program main
         if (taskid == 0) print *, 'helmholtz initialized'
     endif
 
+    ! Filter ownership is by latitude band, independent of PETSc row ownership.
     if (config%do_filtering) then
         call init_filtering()
         if (taskid == 0) print *, 'filtering vars initialized'
@@ -83,7 +87,7 @@ program main
         endif
 
         do time_index = start_timeindex, end_timeindex
-            ! Read one time slice, preprocess it, filter it, and write output.
+            ! Broadcast each input slice before the optional component-wise fill.
             t_phase = MPI_Wtime()
             if (taskid .EQ. MASTER) then
                 print *, "AT TIME INDEX ",time_index-start_timeindex+1,' OF ', end_timeindex - start_timeindex +1
@@ -105,6 +109,8 @@ program main
 
             if (config%do_land_fill) call laplaceSmoothLand()
 
+            ! Either compute and save the potentials, or reload a previous
+            ! decomposition from OutputPath for the matching file and time.
             if (config%do_helmholtz) then
                 t_phase = MPI_Wtime()
                 call helmholtzDecompAllVecFields()
@@ -118,6 +124,7 @@ program main
                     t_phase = MPI_Wtime()
                     WRITE(writefilename, "(A13,I0.3,A3)") "_phi_psi_time", time_index, ".nc"
                     call makeFileName(config%list_filenames(file_index), writefilename)
+                    ! Write in input order, then restore ascending latitude for filtering.
                     if (latitude_reversed) call reverse_helmholtz_output_latitude()
                     call writeUnfiltHelmHoltzDeompFields( trim(adjustl(config%OutputPath))//'/'//writefilename, &
                     &   trim(adjustl(config%x_dim_name)), trim(adjustl(config%y_dim_name)), &
@@ -133,6 +140,8 @@ program main
                 endif
             end if
 
+            ! Filter scalars and potentials, then reconstruct velocities after
+            ! the complete filtered fields have been gathered on rank zero.
             if (config%do_filtering) then
                 call broadCastPsiPhiFields()
 

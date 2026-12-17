@@ -1,0 +1,7 @@
+/* Let long namelist keys and descriptions fit within the Read the Docs column. */
+.wy-table-responsive table.docutils th,
+.wy-table-responsive table.docutils td,
+.wy-table-responsive table.docutils td code.literal {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}

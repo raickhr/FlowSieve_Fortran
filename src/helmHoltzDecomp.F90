@@ -18,6 +18,8 @@ module helmHoltzDecomp
 
     implicit none
 
+    ! One distributed solve per level. The active bindings below use the
+    ! staggered operator for both native C-grid and interpolated A-grid winds.
     type :: linearSystemMat
         Mat :: A
         Mat :: normalA
@@ -59,7 +61,7 @@ module helmHoltzDecomp
 contains
 
     !=======================================================================
-    ! Initialize PETSc and determine MPI rank and communicator size.
+    ! Discover the communicator initialized by startMPI.
     !=======================================================================
     subroutine initPETSC()
         ! PETSc is initialized once in startMPI before application MPI work.
@@ -84,7 +86,7 @@ contains
 
 
     !=======================================================================
-    ! Construct the rectangular Helmholtz-decomposition matrix.
+    ! Legacy cell-centered matrix. Production binds setMat to set_mat_cgrid.
     !
     ! The matrix has dimensions
     !
@@ -968,6 +970,7 @@ contains
     ! Distributed C-grid operator and vector assembly.
     !=======================================================================
     subroutine set_mat_cgrid(self, nx, ny, dx, dy, lat)
+        ! Assemble owned face, pole and gauge rows once per grid level, then configure the reusable PETSc solver.
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
         real(kind=real_kind), intent(in) :: dx(nx,ny), dy(nx,ny), lat(nx,ny)
@@ -1162,6 +1165,7 @@ contains
     end subroutine set_mat_cgrid
 
     subroutine set_rhs_cgrid(self, nx, ny, centerDx, centerDy, lat, uvel, vvel, wet)
+        ! Map winds to faces on rank zero and assemble b collectively. CG also needs the product A-transpose b.
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
         real(kind=real_kind), intent(in) :: centerDx(nx,ny), centerDy(nx,ny), lat(nx,ny)
@@ -1271,6 +1275,7 @@ contains
     end subroutine set_rhs_cgrid
 
     subroutine reset_rhs_cgrid(self, nx, ny, centerDx, centerDy, lat, uvel, vvel, wet)
+        ! Clear all rows, including constraints without data, before loading the next field.
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
         real(kind=real_kind), intent(in) :: centerDx(nx,ny), centerDy(nx,ny), lat(nx,ny)
@@ -1281,6 +1286,7 @@ contains
     end subroutine reset_rhs_cgrid
 
     subroutine set_lhs_cgrid(self, nx, ny, phi, psi)
+        ! Pack phi then psi from rank zero into the distributed initial guess.
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
         real(kind=real_kind), intent(in) :: phi(:,:), psi(:,:)
@@ -1305,16 +1311,15 @@ contains
     end subroutine set_lhs_cgrid
 
     subroutine reset_lhs_cgrid(self, nx, ny, phi, psi)
+        ! Replace the previous solution with this level's zero or interpolated starting potentials.
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
         real(kind=real_kind), intent(in) :: phi(:,:), psi(:,:)
-        ! Preserve the interpolated coarse-grid solution as the initial guess.
-        ! Previously this routine discarded phi/psi and left a zero vector,
-        ! despite solve_system requesting a nonzero initial guess.
         call set_lhs_cgrid(self, nx, ny, phi, psi)
     end subroutine reset_lhs_cgrid
 
     subroutine get_lhsOnZero_cgrid(self, nx, ny, phi, psi)
+        ! Gather each rank's owned entries in global column order and unpack both potentials on rank zero.
         class(linearSystemMat), intent(in) :: self
         integer, intent(in) :: nx, ny
         real(kind=real_kind), intent(out) :: phi(:,:), psi(:,:)
@@ -1386,6 +1391,7 @@ contains
     end subroutine get_lhsOnZero_cgrid
 
     subroutine del_mat_cgrid(self)
+        ! Free one level's PETSc objects. Only CG/GAMG allocates the normal equations.
         class(linearSystemMat), intent(inout) :: self
         call MatDestroy(self%A, ierr)
         if (self%normalA_ready) call MatDestroy(self%normalA, ierr)
@@ -1399,7 +1405,7 @@ contains
     ! Solve either the rectangular system (LSQR) or its normal equations (CG/GAMG).
     !=======================================================================
     subroutine solve_system(self, maxIter, relTol, absTol, divTol)
-        ! Solve the least-squares problem with PETSc and check the residual norm.
+        ! Report the initial mismatch when verbose, then the solution norm and iteration count.
 
         class(linearSystemMat), intent(inout) :: self
 
@@ -1420,10 +1426,8 @@ contains
 
         rel_tol = real(relTol, kind=kind(rel_tol))
         abs_tol = real(absTol, kind=kind(abs_tol))
-        ! PETSc's third KSP tolerance is a divergence threshold, not the
-        ! physical divergence diagnostic.  A small value makes LSQR stop at
-        ! iteration zero; retain the configured tolerances for convergence
-        ! and use the standalone solver's large divergence threshold.
+        ! PETSc's third tolerance detects residual growth, not physical divergence.
+        ! Use the standalone threshold here rather than the namelist divTol.
         div_tol = 1.0e8
 
         max_iter = int(maxIter, kind=kind(max_iter))

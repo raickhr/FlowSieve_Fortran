@@ -135,7 +135,8 @@ module fields
             call allocate_phipsi2D_fields(nxu, nyu)
 
             call allocate_vector3D_fields(nxu, nyu, nzu)
-            call allocate_phipsi3D_fields(nxu, nyu, nzu) !psi phi are still in cell center.
+            ! Both buffers have the grid shape; the global corner field psi has one padding row.
+            call allocate_phipsi3D_fields(nxu, nyu, nzu)
             
             call MPI_Barrier(MPI_COMM_WORLD, i_err)
 

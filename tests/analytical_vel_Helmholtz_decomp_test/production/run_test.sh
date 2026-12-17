@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Generate the fixture, run an existing executable with TEST_DIR/flowsieve.in
+# and compare its reconstruction to the analytical input. No build occurs here.
 # Run this test from any directory.  Optional overrides include NX, NY, M, N,
 # MPI_NPROCS, MPIEXEC, MPIEXEC_PATH, PYTHON, TEST_DIR, FLOWSEIVE_EXE,
 # CONDA_ENV, CONDA_INIT_SCRIPT, and MPI_OUTPUT.
@@ -23,6 +25,7 @@ GRID_TYPE=${GRID_TYPE:-C}
 MPI_OUTPUT=${MPI_OUTPUT:-$TEST_DIR/flowsieve_mpi.out}
 
 activate_python_environment() {
+    # Keep Python generation and verification separate from the compiler's MPI stack.
     # Conda activation hooks may reference intentionally unset variables.
     set +u
     if [[ -f "$CONDA_INIT_SCRIPT" ]]; then
@@ -66,6 +69,7 @@ activate_python_environment
     --production-input "$TEST_DIR/input/input.nc" \
     --nx "$NX" --ny "$NY" --m "$M" --n "$N" --grid-type "$GRID_TYPE"
 
+# Resolve mpirun after leaving both the Python environment and its base layer.
 echo "[2/4] Deactivating Conda and running decomposition with $MPI_NPROCS MPI processes"
 for ((deactivate_index=1; deactivate_index<=CONDA_DEACTIVATE_COUNT; deactivate_index++)); do
     set +u

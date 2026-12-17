@@ -1,3 +1,5 @@
+! Mixed-field syntax example, not a bundled data set or a validated regional solve.
+! For runnable cases see the production analytical and ERA5 test directories.
 &paths
 InputPath  = './input'
 OutputPath = 'output'
@@ -80,7 +82,7 @@ vector3DY_ycoord_names = 'latitude_v'
 vector3DY_zcoord_names = 's_rho'
 vector3DZ_xcoord_names = 'longitude'
 vector3DZ_ycoord_names = 'latitude'
-vector3DZ_zcoord_names = 's_w'
+vector3DZ_zcoord_names = 's_w'  ! Metadata only: the reader still uses the common level count.
 /
 
 &coarseFactorList
@@ -88,7 +90,7 @@ list_coarse_factor_levels = 9, 5, 3, 2, 1
 /
 
 &filterLenList
-list_filterLength = 1000
+list_filterLength = 1000        ! Full filter length in kilometres.
 /
 
 &fillList

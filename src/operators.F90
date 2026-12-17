@@ -479,6 +479,7 @@ module operators
     end subroutine
 
     subroutine getPolTorVelFD(psi, phi, centerDX, centerDy, lat, targetU, targetV, polUvel, torUvel, polVvel, torVvel, mask)
+        ! Reconstruct curl-free and divergence-free velocities on faces, returning them to centers for A-grid output.
         use interpolation, only: midpoints
         real(real_kind), intent(in) :: psi(:,:), phi(:,:), centerDX(:,:), centerDy(:,:), lat(:,:), targetU(:,:), targetV(:,:)
         real(real_kind), intent(in) :: mask(:,:)
