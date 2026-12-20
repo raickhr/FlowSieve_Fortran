@@ -30,10 +30,10 @@ verbose = .true.
 /
 &solver
 ! Solve the extended velocity field on the native grid.
-ncoarse_levels = 1
+ncoarse_levels = 4
 max_iterations = 20000
 abs_tol = 1d-15
-rel_tol = 1d-8
+rel_tol = 1d-10
 div_tol = 1d5
 solver_type = 'lsqr'
 regularization = 0d0
@@ -70,7 +70,7 @@ vector3DY_ycoord_names = 'lat_rho'
 vector3DY_zcoord_names = 's_rho'
 /
 &coarseFactorList
-list_coarse_factor_levels = 1
+list_coarse_factor_levels = 8, 4, 2, 1
 /
 &filterLenList
 list_filterLength = 1

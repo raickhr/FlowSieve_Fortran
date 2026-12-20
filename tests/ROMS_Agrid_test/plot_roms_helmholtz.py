@@ -105,10 +105,10 @@ def diagnose(src, dst, names, tag, title, plot_dir):
         (f"V error · RMS {vrms:.3e}", ev, x, y, 10 * vrms)], "m/s")
     xc, yc = (x[1:] + x[:-1]) / 2, (y[1:] + y[:-1]) / 2
     plot_maps(plot_dir / f"{tag}_decomposed_field_diagnostics.png", title, [
-        ("Input divergence", div, x[1:-1], y[1:-1], 10 * stats(div, area)[0]),
-        ("Divergence of divergence-free part", div_err, x[1:-1], y[1:-1], 10 * stats(div_err, area)[0]),
-        ("Input curl", curl, xc, yc, 10 * stats(curl, dual)[0]),
-        ("Curl of curl-free part", curl_err, xc, yc, 10 * stats(curl_err, dual)[0])], "s⁻¹")
+        ("Input divergence", div, x[1:-1], y[1:-1], 1e-5),
+        ("Divergence of divergence-free part", div_err, x[1:-1], y[1:-1], 1e-6),
+        ("Input curl", curl, xc, yc, 1e-5),
+        ("Curl of curl-free part", curl_err, xc, yc, 1e-6)], "s⁻¹")
     if not relative < 1:
         raise ValueError(f"{tag}: reconstruction no better than zero velocity")
 
