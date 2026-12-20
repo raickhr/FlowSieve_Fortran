@@ -107,6 +107,8 @@ program main
 
             if (taskid .EQ. MASTER) print *, ' Read fields bcasted'
 
+            ! Apply the configured fill before coarsening or face interpolation.
+            ! The original wet mask is retained for regional output.
             if (config%do_land_fill) call laplaceSmoothLand()
 
             ! Either compute and save the potentials, or reload a previous

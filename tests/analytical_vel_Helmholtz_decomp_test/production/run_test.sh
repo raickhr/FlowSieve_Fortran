@@ -59,7 +59,7 @@ mkdir -p "$TEST_DIR/input" "$TEST_DIR/output"
 
 if [[ ! -x "$FLOWSEIVE_EXE" ]]; then
     echo "FlowSieve executable not found or not executable: $FLOWSEIVE_EXE" >&2
-    echo "Build it once first; see README.md and source/Building-this-code.md." >&2
+    echo "Build it once first; see https://newcoarsegraining.readthedocs.io/en/latest/Building-this-code.html" >&2
     exit 1
 fi
 

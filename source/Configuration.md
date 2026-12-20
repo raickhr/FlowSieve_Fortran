@@ -8,7 +8,7 @@ Start with the closest working file:
 
 | Case | Namelist relative to the repository root |
 | --- | --- |
-| Global collocated 10 m winds, LSQR, orders 4/4 | `tests/ERA5_U10_helmholtz_decomp_test/flowsieve.in` |
+| Global collocated 10 m winds, CG with geometric multigrid | `tests/ERA5_U10_helmholtz_decomp_test/flowsieve.in` |
 | Global staggered analytical winds, LSQR | `tests/analytical_vel_Helmholtz_decomp_test/production/flowsieve.in` |
 | Regional ROMS RHO-point currents, zero extension and masked output | `tests/ROMS_Agrid_test/flowsieve.in` |
 | Mixed scalar and vector list syntax, not a bundled regional case | `tests/flowsieve.in` |
@@ -57,8 +57,8 @@ rows. Do not duplicate the seam longitude. The reader normalizes descending
 latitude for the solve and restores input order for decomposition output.
 
 **Regional and coastal limits:** use `grid_type='A'`, `domain_type='regional'`
-and `solver_type='lsqr'` on a regular, nonpolar longitude–latitude patch.
-Use a single level (factor 1) for the masked ROMS test. All horizontal
+and `solver_type='cg_gamg'`, `'mg'` or `'lsqr'` on a regular, nonpolar
+longitude–latitude patch. All horizontal
 velocity components, records and depths must share one wet mask. The
 first X component defines it from `_FillValue`, nonfinite values and
 magnitudes above `1d20`; zero speed alone is not land. See
@@ -115,21 +115,22 @@ time and level metadata. Turning both off still invokes the reload path.
 | Variable | Type / default | Meaning |
 | --- | --- | --- |
 | `ncoarse_levels` | integer, set | Number of levels **including** the original grid. Use at least one for a solve. |
-| `max_iterations` | integer, set | Maximum PETSc iterations at each level, not a total across levels. |
+| `max_iterations` | integer, set | Maximum outer CG iterations for MG, or PETSc iterations per level for nested solves. |
 | `abs_tol` | real, set | Absolute convergence tolerance passed to PETSc. |
 | `rel_tol` | real, set | Relative solver tolerance. It is not the relative reconstruction error of the wind. |
 | `div_tol` | real, set | Read for compatibility. The current solve sets PETSc's residual-growth threshold to `1d8` instead. This is unrelated to physical divergence. |
-| `solver_type` | string, `'cg_gamg'` | `'lsqr'` solves a row-scaled rectangular problem. `'cg_gamg'` solves normal equations using CG with GAMG preconditioning. Use these exact spellings. |
+| `solver_type` | string, `'mg'` | `'lsqr'` solves a row-scaled rectangular problem. `'cg_gamg'` solves normal equations using CG with GAMG preconditioning. `'mg'` uses CG with geometric V-cycles on the normal equations of the LSQR operator. |
 | `regularization` | real, `0d0` | Zero disables the penalty. Positive λ adds a diagonal shift λ to the CG normal matrix, or rows scaled by √λ with zero targets for LSQR. |
-| `pole_constraint_weight` | real, `1d0` | LSQR multiplier on the pole-consistency and gauge equations, not the velocity rows. Keep positive to retain both constraints. |
-| `coarse_interpolation_order` | integer, `2` | Transfer of potentials between levels: `2` for linear or `4` for four-point Lagrange interpolation along each axis. |
+| `pole_constraint_weight` | real, `1d0` | LSQR and MG multiplier on the pole-consistency and gauge equations, not the velocity rows. Keep positive to retain both constraints. |
+| `coarse_interpolation_order` | integer, `2` | Nested initial guesses only (MG uses bilinear corrections): `2` for linear or `4` for four-point Lagrange interpolation along each axis. |
 | `velocity_interpolation_order` | integer, `2` | A-grid wind transfer to faces and back: `2` for averaging or `4` for the four-point midpoint stencil. Native C-grid winds bypass it. |
 
-For the tested ERA5 case, use `'lsqr'`, `rel_tol=1d-8`,
-`regularization=0d0` and both orders set to `4`. To compare solvers,
+Omitting `solver_type` selects CG with geometric multigrid (`'mg'`), which
+requires at least two levels. For a single level, explicitly select
+`'lsqr'` or `'cg_gamg'`. The ERA5 example uses `rel_tol=1d-10`,
+`regularization=0d0` and fourth-order velocity interpolation. To compare solvers,
 change only `solver_type`, keep the same hierarchy and inspect the physical
-diagnostics as well as PETSc convergence. The two solvers use different
-row weights. For the numerical details see [Program workflow](About-this-code.md).
+diagnostics as well as PETSc convergence. Global LSQR and MG use the same row weights; CG/GAMG does not. For the numerical details see [Program workflow](About-this-code.md).
 
 ## 7. `&runtime`
 
@@ -177,7 +178,10 @@ does not contain vertical velocity. Keep the X and Y vertical coordinate.
 `list_coarse_factor_levels` is an array of `ncoarse_levels` positive
 integers in solve order. Each factor is relative to the **original**
 resolution, not the preceding level. End with `1`. For ERA5, `4, 2, 1`
-gives 360 × 181, 720 × 361 and 1440 × 721. For a single solve set
+gives 360 × 181, 720 × 361 and 1440 × 721. For `mg`, select at least two strictly
+decreasing factors ending in 1. Each successive coarsening must shrink
+both dimensions and leave at least two points per axis. The ROMS case
+uses `8, 4, 2, 1`. For a single-level LSQR or CG/GAMG solve set
 `ncoarse_levels=1` and `list_coarse_factor_levels=1`.
 
 ## 14. `&filterLenList`
@@ -213,7 +217,7 @@ defaults are suitable.
 The reader replaces magnitudes above `1d20` with zero. When filling is
 enabled, nonfinite values are also zeroed before applying the mask rules.
 The regional A-grid decomposition derives its mask before this replacement.
-Enabling filling includes land in the interpolation stencils and LSQR
+Enabling filling includes land in the interpolation stencils and velocity
 equations. It does not establish a no-flow boundary condition. Output
 land points use the NetCDF missing value, not the interpolation value.
 

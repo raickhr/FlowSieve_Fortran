@@ -26,3 +26,8 @@ longitude treatment also applies to the filter.
   potentials before velocity reconstruction.
 - With [vertical coordinates](Terrain-Following-Coordinates.md), filtering
   is horizontal at each level index. There is no vertical convolution.
+
+## Scientific background
+
+- Aluie, Hussein. _["Convolutions on the Sphere: Commutation with Differential Operators"](https://doi.org/10.1007/s13137-019-0133-6)_, GEM - International Journal on Geomathematics, **10**(1), 2019.
+- Storer, Benjamin A., and Hussein Aluie. _["FlowSieve: A coarse-graining utility for geophysical flows on the sphere"](https://doi.org/10.21105/joss.04277)_, Journal of Open Source Software, **8**(84), 2023.

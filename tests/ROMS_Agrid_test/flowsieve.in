@@ -29,13 +29,13 @@ do_filtering = .false.
 verbose = .true.
 /
 &solver
-! Solve the extended velocity field on the native grid.
+! CG with geometric multigrid V-cycles on the extended velocity field.
 ncoarse_levels = 4
 max_iterations = 20000
 abs_tol = 1d-15
 rel_tol = 1d-10
 div_tol = 1d5
-solver_type = 'lsqr'
+solver_type = 'mg'
 regularization = 0d0
 velocity_interpolation_order = 4
 /

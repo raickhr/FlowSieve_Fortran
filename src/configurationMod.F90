@@ -63,8 +63,8 @@ module configurationMod
             integer :: max_iterations   ! for helmholtz decomp
             real(kind=real_kind) :: abs_tol, rel_tol, div_tol
             real(kind=real_kind) :: regularization ! lambda: CG diagonal shift or LSQR penalty rows
-            character(len=16) :: solver_type ! cg_gamg or lsqr
-            real(kind=real_kind) :: pole_constraint_weight ! LSQR pole and gauge row multiplier
+            character(len=16) :: solver_type ! mg (default), cg_gamg or lsqr
+            real(kind=real_kind) :: pole_constraint_weight ! LSQR/MG pole and gauge row multiplier
             integer :: coarse_interpolation_order, velocity_interpolation_order ! potentials and A-grid winds
 
             integer :: nfilter               ! number of filterlengths
@@ -136,13 +136,13 @@ module configurationMod
             character(len=varname_len) :: x_dim_name, y_dim_name
 
 
-            integer :: ncoarse_levels ! number of coarsening levels for Helmholtz decomposition
+            integer :: ncoarse_levels ! includes the native grid (factor 1)
             integer, allocatable :: list_coarse_factor_levels(:)
 
             integer :: max_iterations ! maximum iterations for Helmholtz decomposition
-            real(kind=real_kind) :: abs_tol, rel_tol, div_tol ! absolute tolerance, relative tolerance and divergence tolerance
-            real(kind=real_kind) :: regularization ! zero disables either solver's penalty
-            character(len=16) :: solver_type ! cg_gamg or lsqr
+            real(kind=real_kind) :: abs_tol, rel_tol, div_tol ! div_tol is retained for namelist compatibility
+            real(kind=real_kind) :: regularization ! zero disables the potential penalty
+            character(len=16) :: solver_type ! mg (default), cg_gamg or lsqr
             real(kind=real_kind) :: pole_constraint_weight
             integer :: coarse_interpolation_order, velocity_interpolation_order
 
@@ -236,7 +236,9 @@ module configurationMod
             nz = 0
             nt = 0
             regularization = 0.0_real_kind
-            solver_type = 'cg_gamg'
+            ! MG uses the configured factors for corrections within one CG solve.
+            ! Single-level cases must select lsqr or cg_gamg explicitly.
+            solver_type = 'mg'
             pole_constraint_weight = 1.0_real_kind
             coarse_interpolation_order = 2
             velocity_interpolation_order = 2
@@ -260,6 +262,12 @@ module configurationMod
 
             call validate_grid_configuration(grid_type, domain_type, coordinate_units)
             call validate_vertical_axis(vertical_axis_type)
+            if (do_helmholtz .and. trim(adjustl(solver_type)) == 'mg') then
+                if (ncoarse_levels < 2) error stop 'mg needs at least two levels'
+                if (regularization < 0) error stop 'mg needs nonnegative regularization'
+                if (domain_type == 'global' .and. pole_constraint_weight <= 0) &
+                    error stop 'global mg needs a positive pole_constraint_weight'
+            endif
             if (.not. any(coarse_interpolation_order == [2, 4])) &
                 error stop "coarse_interpolation_order must be 2 or 4"
             if (.not. any(velocity_interpolation_order == [2, 4])) &

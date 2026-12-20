@@ -18,8 +18,9 @@ module helmHoltzDecomp
 
     implicit none
 
-    ! One distributed solve per level. The active bindings below use the
-    ! staggered operator for both native C-grid and interpolated A-grid winds.
+    ! Each explicit velocity grid owns a distributed face operator and a
+    ! reusable solver. PCMG manages its correction grids inside the native
+    ! solver; nested iteration instead creates one solver per wind grid.
     type :: linearSystemMat
         Mat :: A
         Mat :: normalA
@@ -1020,6 +1021,219 @@ contains
         end do
     end subroutine regional_rows
 
+    ! Apply identical global face weights to the operator and RHS for
+    ! LSQR and geometric MG. Nested CG/GAMG uses unnormalized rows.
+    logical function scaled_faces()
+        scaled_faces = config%solver_type == 'lsqr' .or. config%solver_type == 'mg'
+    end function
+
+    subroutine anchor_regional(H, wet)
+        ! A constant phi on each connected component and all unused slots
+        ! are null modes of A. Give just these modes a reference equation
+        ! (target zero), without penalizing any observable velocity.
+        Mat, intent(inout) :: H
+        logical, intent(in) :: wet(:,:)
+        logical, allocatable :: seen(:,:)
+        integer, allocatable :: queue(:)
+        integer :: nx, ny, i, j, k, p, front, back, x, y
+        integer, parameter :: di(4)=[-1,1,0,0], dj(4)=[0,0,-1,1]
+        PetscInt :: lo, hi
+
+        nx = size(wet,1)
+        ny = size(wet,2)
+        call MatGetOwnershipRange(H,lo,hi,ierr)
+        if (ierr /= 0) error stop 'MG ownership range failed'
+        call MatSetOption(H,MAT_NEW_NONZERO_ALLOCATION_ERR,PETSC_FALSE,ierr)
+        if (ierr /= 0) error stop 'MG diagonal allocation failed'
+        if (all(wet)) then
+            call pin(0)
+            do j=1,ny-1
+                call pin(nx*ny+j*nx-1) ! padded last column of psi
+            end do
+        else
+            ! Flood each active patch once. The static mask is replicated;
+            ! only owners insert diagonal entries.
+            allocate(seen(nx,ny),queue(nx*ny))
+            seen = .not. wet
+            do p=0,nx*ny-1
+                i=mod(p,nx)+1
+                j=p/nx+1
+                if (j<ny) then
+                    if (i==nx) then
+                        call pin(nx*ny+p)
+                    else if (.not. all(wet(i:i+1,j:j+1))) then
+                        call pin(nx*ny+p)
+                    endif
+                endif
+                if (.not. wet(i,j)) call pin(p)
+                if (seen(i,j)) cycle
+                call pin(p)
+                seen(i,j)=.true.
+                front=1
+                back=1
+                queue(1)=p
+                do while (front<=back)
+                    do k=1,4
+                        x=mod(queue(front),nx)+1+di(k)
+                        y=queue(front)/nx+1+dj(k)
+                        if (x<1.or.x>nx.or.y<1.or.y>ny) cycle
+                        if (seen(x,y)) cycle
+                        seen(x,y)=.true.
+                        back=back+1
+                        queue(back)=(y-1)*nx+x-1
+                    end do
+                    front=front+1
+                end do
+            end do
+        endif
+        call MatAssemblyBegin(H,MAT_FINAL_ASSEMBLY,ierr)
+        if (ierr /= 0) error stop 'MG gauge assembly failed'
+        call MatAssemblyEnd(H,MAT_FINAL_ASSEMBLY,ierr)
+        if (ierr /= 0) error stop 'MG gauge assembly failed'
+    contains
+        subroutine pin(idx)
+            integer, intent(in) :: idx
+            if (idx<lo.or.idx>=hi) return
+            call MatSetValue(H,idx,idx,1.0d0,ADD_VALUES,ierr)
+            if (ierr /= 0) error stop 'MG gauge insertion failed'
+        end subroutine
+    end subroutine
+
+    subroutine build_transfer(P,fx,fy,cx,cy,regional,padded)
+        ! Bilinear prolongation in logical coordinates. Phi uses centers,
+        ! psi uses corners. Only the native regional psi array has padding.
+        Mat, intent(out) :: P
+        integer, intent(in) :: fx,fy,cx,cy
+        logical, intent(in) :: regional,padded
+        PetscInt :: m,n,lo,hi,row,col
+        integer :: fs,cs,i,j,a,b,ix,iy,q
+        logical :: corner
+        real(dbl_kind) :: x,y,w
+        ! Rows and columns store phi first, then psi. The fine and coarse
+        ! psi strides differ because regional correction grids omit padding.
+        fs=fx-merge(1,0,regional.and..not.padded)
+        cs=cx-merge(1,0,regional)
+        m=fx*fy+fs*(fy-1)
+        n=cx*cy+cs*(cy-1)
+        call MatCreateAIJ(PETSC_COMM_WORLD,PETSC_DECIDE,PETSC_DECIDE,m,n,4,PETSC_NULL_INTEGER_ARRAY, &
+                          4,PETSC_NULL_INTEGER_ARRAY,P,ierr)
+        if (ierr /= 0) error stop 'MG interpolation allocation failed'
+        call MatGetOwnershipRange(P,lo,hi,ierr)
+        if (ierr /= 0) error stop 'MG interpolation ownership failed'
+        do row=lo,hi-1
+            corner=row>=fx*fy
+            if (corner) then
+                q=row-fx*fy
+                i=mod(q,fs)
+                j=q/fs
+                if (regional.and.i==fx-1) cycle
+                x=(i+1.0d0)*cx/fx-1
+                y=(j+1.0d0)*cy/fy-1
+                if (.not.regional) y=(j+0.5d0)*(cy-1)/(fy-1)-0.5d0
+            else
+                i=mod(row,fx)
+                j=row/fx
+                x=(i+0.5d0)*cx/fx-0.5d0
+                y=(j+0.5d0)*cy/fy-0.5d0
+                if (.not.regional) y=dble(j)*(cy-1)/(fy-1)
+            endif
+            ! Regional psi is zero at perimeter corners; phi extends
+            ! constantly. Global longitude wraps and phi includes both poles.
+            do b=floor(y),floor(y)+1
+                do a=floor(x),floor(x)+1
+                    w=(1-abs(x-a))*(1-abs(y-b))
+                    if (w==0) cycle
+                    if (regional.and.corner) then
+                        if (a<0.or.a>=cs.or.b<0.or.b>=cy-1) cycle
+                    endif
+                    ix=merge(max(0,min(cx-1,a)),modulo(a,cx),regional)
+                    iy=max(0,min(cy-1-merge(1,0,corner),b))
+                    col=merge(cx*cy+iy*cs,iy*cx,corner)+ix
+                    call MatSetValue(P,row,col,w,ADD_VALUES,ierr)
+                    if (ierr /= 0) error stop 'MG interpolation insertion failed'
+                end do
+            end do
+        end do
+        call MatAssemblyBegin(P,MAT_FINAL_ASSEMBLY,ierr)
+        if (ierr /= 0) error stop 'MG transfer assembly failed'
+        call MatAssemblyEnd(P,MAT_FINAL_ASSEMBLY,ierr)
+        if (ierr /= 0) error stop 'MG transfer assembly failed'
+    end subroutine
+
+    subroutine configure_mg(pc_mg,nx,ny,regional,factors)
+        ! PETSc numbers the coarsest level zero. Each multiplicative V-cycle
+        ! restricts the residual by P^T and solves with Hc=P^T Hf P.
+        PC :: pc_mg,coarse_pc,smooth_pc
+        KSP :: coarse,smoother
+        Mat :: P
+        integer, intent(in) :: nx,ny,factors(:)
+        logical, intent(in) :: regional
+        integer :: l,n,fx,fy,cx,cy,f
+        integer :: comms(size(factors))
+        n=size(factors)
+        if (factors(n) /= 1 .or. any(factors(:n-1) <= factors(2:))) &
+            error stop 'mg needs decreasing coarse factors ending in 1'
+        comms=PETSC_COMM_WORLD
+        call PCSetType(pc_mg,PCMG,ierr)
+        if (ierr /= 0) error stop 'PCMG unavailable'
+        call PCMGSetLevels(pc_mg,n,comms,ierr)
+        if (ierr /= 0) error stop 'MG level creation failed'
+        call PCMGSetGalerkin(pc_mg,PC_MG_GALERKIN_BOTH,ierr)
+        if (ierr /= 0) error stop 'MG Galerkin setup failed'
+        call PCMGSetCycleType(pc_mg,PC_MG_CYCLE_V,ierr)
+        if (ierr /= 0) error stop 'MG V-cycle setup failed'
+        fx=nx
+        fy=ny
+        ! Walk the namelist backwards. Each factor refers to the native
+        ! grid; global latitude coarsens intervals to preserve both poles.
+        do l=n-1,1,-1
+            f=factors(l)
+            cx=(nx-1)/f+1
+            cy=(ny-1)/f+1
+            if (.not.regional) cy=(ny-2)/f+2
+            if (min(cx,cy)<2.or.cx>=fx.or.cy>=fy) error stop 'Invalid MG grid dimensions'
+            if (rank==0.and.config%verbose) print *, 'MG transfer fine -> coarse:',fx,fy,' -> ',cx,cy
+            call build_transfer(P,fx,fy,cx,cy,regional,l==n-1)
+            call PCMGSetInterpolation(pc_mg,l,P,ierr)
+            if (ierr /= 0) error stop 'MG transfer registration failed'
+            call MatDestroy(P,ierr)
+            if (ierr /= 0) error stop 'MG transfer release failed'
+            ! The same polynomial smoother is used before and after correction.
+            call PCMGGetSmoother(pc_mg,l,smoother,ierr)
+            if (ierr /= 0) error stop 'MG smoother lookup failed'
+            call KSPSetType(smoother,KSPCHEBYSHEV,ierr)
+            if (ierr /= 0) error stop 'MG Chebyshev setup failed'
+            call KSPGetPC(smoother,smooth_pc,ierr)
+            if (ierr /= 0) error stop 'MG smoother PC lookup failed'
+            call PCSetType(smooth_pc,PCJACOBI,ierr)
+            if (ierr /= 0) error stop 'MG Jacobi setup failed'
+            fx=cx
+            fy=cy
+        end do
+        ! Even the last requested grid can have tens of thousands of
+        ! unknowns: use a fixed algebraic cycle instead of a replicated LU.
+        call PCMGGetCoarseSolve(pc_mg,coarse,ierr)
+        if (ierr /= 0) error stop 'MG coarse solver failed'
+        call KSPSetType(coarse,KSPPREONLY,ierr)
+        if (ierr /= 0) error stop 'MG coarse KSP failed'
+        call KSPGetPC(coarse,coarse_pc,ierr)
+        if (ierr /= 0) error stop 'MG coarse PC failed'
+        call configure_gamg(coarse_pc)
+    end subroutine
+
+    subroutine configure_gamg(prec)
+        ! Match the aggregation graph for standalone and coarse-grid GAMG.
+        PC :: prec
+        PetscReal :: threshold(1)
+        call PCSetType(prec,PCGAMG,ierr)
+        if (ierr /= 0) error stop 'GAMG setup failed'
+        ! Do not aggregate potentials across weak couplings. This only
+        ! filters the GAMG connectivity graph, never the equations.
+        threshold=0.02d0
+        call PCGAMGSetThreshold(prec,threshold,1,ierr)
+        if (ierr /= 0) error stop 'GAMG threshold failed'
+    end subroutine
+
     subroutine set_mat_cgrid(self, nx, ny, dx, dy, lat, wet)
         ! Assemble owned face, pole and gauge rows once per grid level, then configure the reusable PETSc solver.
         class(linearSystemMat), intent(inout) :: self
@@ -1043,8 +1257,8 @@ contains
         ! each pole, plus two scalar gauge constraints.
         base_rows = n_u + n_v + 2*nx + 2
         if (regional) then
-            if (config%solver_type /= 'lsqr' .or. config%grid_type == 'C') &
-                error stop 'regional Helmholtz supports A-grid LSQR'
+            if (config%grid_type == 'C' .or. .not. (scaled_faces() .or. config%solver_type == 'cg_gamg')) &
+                error stop 'regional Helmholtz supports A-grid lsqr, mg or cg_gamg'
             n_u = (nx-1)*ny
             base_rows = n_u + n_v
         endif
@@ -1080,7 +1294,7 @@ contains
                 dx_spherical = real(radius,real_kind) * cosp * dlon
                 dy_spherical = real(radius,real_kind) * dlat
                 row_scale = 1.0_real_kind
-                if (trim(adjustl(config%solver_type)) == 'lsqr') then
+                if (scaled_faces()) then
                     row_norm = sqrt(2.0_real_kind * ((scale_length/dx_spherical)**2 + &
                                                      (scale_length/dy_spherical)**2))
                     row_scale = 1.0_real_kind / row_norm
@@ -1106,7 +1320,7 @@ contains
                 dx_spherical = real(radius,real_kind) * cosp * dlon
                 dy_spherical = real(radius,real_kind) * dlat
                 row_scale = 1.0_real_kind
-                if (trim(adjustl(config%solver_type)) == 'lsqr') then
+                if (scaled_faces()) then
                     row_norm = sqrt(2.0_real_kind * ((scale_length/dx_spherical)**2 + &
                                                      (scale_length/dy_spherical)**2))
                     row_scale = 1.0_real_kind / row_norm
@@ -1138,18 +1352,18 @@ contains
                     phi_ipj = mod(i,nx) + (ny-1)*nx
                 endif
                 row_scale = 1.0_real_kind
-                if (trim(adjustl(config%solver_type)) == 'lsqr') then
+                if (scaled_faces()) then
                     row_scale = config%pole_constraint_weight/sqrt(2.0_real_kind)
                 endif
                 call MatSetValue(self%A, row, phi_ij, dble(row_scale), ADD_VALUES, ierr)
                 call MatSetValue(self%A, row, phi_ipj, -dble(row_scale), ADD_VALUES, ierr)
             else if (row == base_rows-2) then
                 row_scale = 1.0_real_kind
-                if (trim(adjustl(config%solver_type)) == 'lsqr') row_scale = config%pole_constraint_weight
+                if (scaled_faces()) row_scale = config%pole_constraint_weight
                 call MatSetValue(self%A, row, int(0,kind=kind(row)), dble(row_scale), ADD_VALUES, ierr)
             else if (row == base_rows-1) then
                 row_scale = 1.0_real_kind
-                if (trim(adjustl(config%solver_type)) == 'lsqr') row_scale = config%pole_constraint_weight
+                if (scaled_faces()) row_scale = config%pole_constraint_weight
                 call MatSetValue(self%A, row, int(nx*ny,kind=kind(row)), dble(row_scale), ADD_VALUES, ierr)
             else if (trim(adjustl(config%solver_type)) == 'lsqr' .and. config%regularization > 0.0_real_kind) then
                 q = row - base_rows
@@ -1168,11 +1382,13 @@ contains
         self%normalA_ready = .false.
         self%normalRhs_ready = .false.
         if (trim(adjustl(config%solver_type)) /= 'lsqr') then
-            ! Build a square column-space operator so PETSc GAMG can be used.
+            ! CG-based solvers work on the square potential-space operator.
             t_assembly = MPI_Wtime()
             call MatTransposeMatMult(self%A, self%A, MAT_INITIAL_MATRIX, PETSC_DEFAULT_REAL, self%normalA, ierr)
             if (ierr /= 0) error stop 'MatTransposeMatMult failed'
             self%normalA_ready = .true.
+            if (regional .and. config%regularization == 0) &
+                call anchor_regional(self%normalA,wet)
             if (config%regularization > 0.0_real_kind) then
                 call MatShift(self%normalA, dble(config%regularization), ierr)
                 if (ierr /= 0) error stop 'MatShift regularization failed'
@@ -1196,7 +1412,7 @@ contains
         endif
 
         ! The matrix is unchanged between vector solves.  Create the KSP once
-        ! and reuse its GAMG hierarchy for every RHS at this grid level.
+        ! and reuse the preconditioner for every RHS at this grid level.
         call KSPCreate(PETSC_COMM_WORLD, self%ksp, ierr)
         if (ierr /= 0) error stop 'KSPCreate failed'
         if (trim(adjustl(config%solver_type)) == 'lsqr') then
@@ -1216,11 +1432,19 @@ contains
             call KSPGetPC(self%ksp, pc, ierr)
             if (ierr /= 0) error stop 'KSPGetPC failed'
             if (trim(adjustl(config%solver_type)) == 'lsqr') then
-                ! The face operator is rectangular;
-                ! square point preconditioners are incompatible with LSQR here.
+                ! Production LSQR uses the rectangular face matrix directly.
+                ! Unlike both CG paths, it does not assemble A-transpose A.
                 call PCSetType(pc, PCNONE, ierr)
             else
-                call PCSetType(pc, PCGAMG, ierr)
+                if (config%solver_type == 'mg') then
+                    call configure_mg(pc,nx,ny,regional,config%list_coarse_factor_levels)
+                else
+                    call configure_gamg(pc)
+                endif
+                call KSPSetNormType(self%ksp,KSP_NORM_UNPRECONDITIONED,ierr)
+                if (ierr /= 0) error stop 'CG residual norm setup failed'
+                call KSPSetErrorIfNotConverged(self%ksp,PETSC_TRUE,ierr)
+                if (ierr /= 0) error stop 'CG convergence guard failed'
             endif
             if (ierr /= 0) error stop 'PCSetType failed'
         end block
@@ -1281,7 +1505,7 @@ contains
                     if (.not. (wet(i,j) .and. wet(i+1,j))) cycle
                 endif
                 row_scale = 1.0_real_kind
-                if (periodic .and. config%solver_type == 'lsqr') then
+                if (periodic .and. scaled_faces()) then
                     cosp = cos(lat(i,j))
                     dx_spherical = real(radius,real_kind) * cosp * dlon
                     dy_spherical = real(radius,real_kind) * dlat
@@ -1299,7 +1523,7 @@ contains
                 endif
                 row = n_u+q
                 row_scale = 1.0_real_kind
-                if (periodic .and. config%solver_type == 'lsqr') then
+                if (periodic .and. scaled_faces()) then
                     cosp = cos(0.5_real_kind*(lat(i,j) + lat(i,j+1)))
                     dx_spherical = real(radius,real_kind) * cosp * dlon
                     dy_spherical = real(radius,real_kind) * dlat
@@ -1440,7 +1664,7 @@ contains
     end subroutine get_lhsOnZero_cgrid
 
     subroutine del_mat_cgrid(self)
-        ! Free one level's PETSc objects. Only CG/GAMG allocates the normal equations.
+        ! Free one level's PETSc objects. Only CG-based solvers allocate the normal equations.
         class(linearSystemMat), intent(inout) :: self
         call MatDestroy(self%A, ierr)
         if (self%normalA_ready) call MatDestroy(self%normalA, ierr)
@@ -1451,7 +1675,7 @@ contains
     end subroutine del_mat_cgrid
 
     !=======================================================================
-    ! Solve either the rectangular system (LSQR) or its normal equations (CG/GAMG).
+    ! Solve either the rectangular system (LSQR) or its normal equations (CG with MG or GAMG).
     !=======================================================================
     subroutine solve_system(self, maxIter, relTol, absTol, divTol)
         ! Report the initial mismatch when verbose, then the solution norm and iteration count.
@@ -1481,8 +1705,8 @@ contains
 
         max_iter = int(maxIter, kind=kind(max_iter))
 
-        ! Use the coarse-grid/interpolated solution supplied by setLHS.
-        call KSPSetInitialGuessNonzero(self%ksp, PETSC_TRUE, ierr)
+        ! Only nested iteration starts from an interpolated coarse solution.
+        call KSPSetInitialGuessNonzero(self%ksp, config%solver_type /= 'mg', ierr)
         if (ierr /= 0) error stop "KSPSetInitialGuessNonzero failed"
 
         call KSPSetTolerances( &
@@ -1516,6 +1740,8 @@ contains
         if (rank == 0) then
             if (trim(adjustl(config%solver_type)) == 'lsqr') then
                 write(*,*) "Now solving the rectangular system with LSQR"
+            else if (config%solver_type == 'mg') then
+                write(*,*) "Now solving with CG and geometric multigrid V-cycles"
             else
                 write(*,*) "Now solving the GAMG-preconditioned normal equations"
             endif
@@ -1529,6 +1755,27 @@ contains
         endif
         if (ierr /= 0) error stop "KSPSolve failed"
 
+        if (self%normalA_ready .and. config%verbose) then
+            ! Verify Hx = g independently of the CG recurrence. This checks
+            ! the normal equations, not the velocity mismatch Ax - b.
+            block
+                Vec :: residual
+                PetscReal :: rn, bn
+                call VecDuplicate(self%normal_rhs,residual,ierr)
+                if (ierr /= 0) error stop 'CG residual allocation failed'
+                call MatMult(self%normalA,self%x_local,residual,ierr)
+                if (ierr /= 0) error stop 'CG residual product failed'
+                call VecAXPY(residual,-1.0d0,self%normal_rhs,ierr)
+                if (ierr /= 0) error stop 'CG residual subtraction failed'
+                call VecNorm(residual,NORM_2,rn,ierr)
+                if (ierr /= 0) error stop 'CG residual norm failed'
+                call VecNorm(self%normal_rhs,NORM_2,bn,ierr)
+                if (ierr /= 0) error stop 'CG RHS norm failed'
+                call VecDestroy(residual,ierr)
+                if (rank==0.and.bn>0) write(*,'(A,ES14.6)') &
+                    'PROFILE '//trim(config%solver_type)//' relative normal residual: ',rn/bn
+            end block
+        endif
         call VecNorm( &
             self%x_local, NORM_2, solution_norm, ierr)
         if (ierr /= 0) error stop "VecNorm failed"

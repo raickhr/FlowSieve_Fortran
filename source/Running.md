@@ -109,8 +109,8 @@ MPI_NPROCS=18 "$era/run_test.sh" 2>&1 | tee "$era/flowsieve_mpi.out"
 
 The script refreshes `ERA5_test.ncdump.txt` with `ncdump -h`, runs FlowSieve
 from the case directory and plots the first record. The [namelist](Configuration.md)
-selects unregularized LSQR, `rel_tol=1d-8` and fourth-order transfer of both
-potentials and winds.
+selects unregularized CG with geometric multigrid (`solver_type='mg'`),
+`rel_tol=1d-10` and fourth-order wind interpolation.
 
 | File in the case directory | Contents |
 | --- | --- |
@@ -161,8 +161,10 @@ MPI_NPROCS=18 ./tests/ROMS_Agrid_test/run_test.sh
 
 This fixture has rectilinear 2-D `lon_rho` and `lat_rho` coordinates. The
 test decomposes `ubar_eastward/vbar_northward` and `u_eastward/v_northward`
-at the single `s_rho` level. The test uses the native grid, filling land
-with zero for all four input components **before** interpolation. To test
+at the single `s_rho` level. It uses `solver_type='mg'`, factors
+`8, 4, 2, 1`, and `rel_tol=1d-10`. Use `PETSC_OPTIONS="-ksp_view"` to
+inspect the hierarchy. The test fills land with zero for all four input
+components **before** interpolation. To test
 harmonic extension, keep `do_land_fill=.true.` and change the four
 horizontal velocity methods in `&fillList` from `'constant'` to `'harmonic'`.
 The default test uses 10 sweeps when harmonic filling is selected.
@@ -222,9 +224,15 @@ driver **reads** matching decomposition files from `OutputPath`.
 - Use `verbose=.true.` to compare assembly, level, decomposition and total
   time with the same input and rank count. The Fortran total excludes
   Python generation and plotting.
-- Check the PETSc convergence reason at **every** level. LSQR can stop on
+- Check the PETSc convergence reason for each solve. MG reports one outer
+  solve per velocity pair and depth; nested solvers report one per level. LSQR can stop on
   `CONVERGED_RTOL_NORMAL`. This is not a bound on wind reconstruction error.
   Reaching `max_iterations` alone does not prove convergence.
+- For either CG solver, verbose output includes the relative normal residual
+  recomputed from the final potentials when the right-hand side is nonzero.
+  For normal equations `Hx = g`, this is `‖Hx − g‖₂ / ‖g‖₂`. It can differ
+  from the iterative estimate used by PETSc. Compare the reconstruction
+  and derivative errors below when evaluating different solver types.
 - For ERA5, sum the two reconstructed parts and subtract the input. Wind
   RMS is area-weighted and excludes pole rows. The combined RMS is the
   quadratic mean of the two component RMS values (m/s). Check absolute

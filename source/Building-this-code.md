@@ -21,7 +21,7 @@ commands below start there and use Bash.
 | Fortran compiler and MPI | Use an MPI Fortran wrapper for both compilation and linking. The launcher must use the same MPI installation. |
 | NetCDF-Fortran | `nf-config --fflags` must locate `netcdf.mod`; `nf-config --flibs` must supply the link libraries. NetCDF-C alone is insufficient. |
 | PETSc | Use a real, double-precision, Fortran-enabled build compatible with the compiler and MPI. The templates expect `include/` and `lib/` under `PETSC_DIR`. |
-| Test tools only | Python packages in `tests/requirements.txt`, Conda for the production launchers and `ncdump` for ERA5. The executable itself does not require Python. |
+| Test tools only | Python packages in `tests/requirements.txt`, Conda for the production launchers and `ncdump` for ERA5 and ROMS. The executable itself does not require Python. |
 
 ## 2. Choose one compiler environment
 

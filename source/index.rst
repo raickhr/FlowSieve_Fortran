@@ -5,9 +5,49 @@ FlowSieve reads geophysical fields from NetCDF, decomposes horizontal
 velocities into curl-free and divergence-free parts, and can filter scalars
 and velocity potentials on a sphere.
 
-Start with :doc:`Building-this-code`, then try the generated analytical case
-in :doc:`Running`. For your own data, use :doc:`Configuration` to match the
-grid, variables and solver settings to the input file.
+The production executable uses MPI and PETSc. The default solver is
+conjugate gradient with geometric multigrid (CG + GMG). The analytical
+example explicitly selects LSQR and generates its own input.
+
+Quick start on Kumo (WHOI)
+--------------------------
+
+Use Bash with the local Intel oneAPI, NetCDF-Fortran and PETSc installations.
+The commands assume that the ``mpiNetCDF`` environment contains the packages
+in ``tests/requirements.txt``. For another machine, see :doc:`Building-this-code`.
+For Conda setup, see :doc:`Running`.
+
+.. code-block:: bash
+
+   git clone --recurse-submodules https://github.com/raickhr/FlowSieve_Fortran.git
+   cd FlowSieve_Fortran
+   source ~/myLibraries/netcdf_intel/setEnvVars.sh
+   export PETSC_DIR="$HOME/myLibraries/petsc"
+   export NF_CONFIG="$HOME/myLibraries/netcdf_intel/bin/nf-config"
+   make -j6 MKMF_TEMPLATE=config/mkmf/kumo-whoi-intel.mk
+   make interpolation-test MKMF_TEMPLATE=config/mkmf/kumo-whoi-intel.mk
+   export OMP_NUM_THREADS=1 OMP_PROC_BIND=close OMP_PLACES=cores MKL_NUM_THREADS=1
+   MPI_NPROCS=2 make analytical-full-sphere-test
+
+The Kumo template builds ``build/FlowSieve_Fortran/FlowSieve_Fortran`` with
+``mpiifx``. The six build jobs are independent of the two MPI ranks used to
+check the generated 256 × 128 wind field. To run a larger case on all
+18 physical cores, use:
+
+.. code-block:: bash
+
+   MPI_NPROCS=18 NX=1024 NY=512 make analytical-full-sphere-test
+
+Next steps
+----------
+
+* For global ERA5 winds or regional ROMS currents, see :doc:`Running`.
+  Both cases need local NetCDF input files.
+* For your own grid, variables, land mask and solver settings, see
+  :doc:`Configuration`.
+* For the equations, V-cycle and MPI workflow, see :doc:`About-this-code`.
+* For the filtering method and scientific references, see
+  :doc:`About-Coarse-Graining`.
 
 .. toctree::
    :maxdepth: 2

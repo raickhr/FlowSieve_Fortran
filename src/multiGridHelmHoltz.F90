@@ -71,6 +71,12 @@ module multiGridHelmHoltz
 
             call MPI_Barrier(MPI_COMM_WORLD, i_err)
 
+            ! PCMG owns the correction grids. Only the native velocity
+            ! system needs an RHS, matrix and solution in this driver.
+            if (config%solver_type == 'mg') then
+                ncoarse_factors = 1
+                factorList = [1]
+            endif
             allocate(multiGrid(ncoarse_factors))
             allocate(multiGridMats(ncoarse_factors))
 
@@ -82,7 +88,7 @@ module multiGridHelmHoltz
         end subroutine
 
         subroutine set_ncoarse_factors(n)
-            ! Count all solves in the hierarchy, including the original grid.
+            ! Count configured grids, including the native grid, before selecting the solver path.
             integer(kind=int_kind), intent(in) :: n
             ncoarse_factors = n
         end subroutine
@@ -249,7 +255,7 @@ module multiGridHelmHoltz
         end subroutine
 
         subroutine setMultiGrid()
-            ! Construct all configured multigrid levels and their solvers.
+            ! Assemble one native system for PCMG, or one system per nested solve.
             integer :: i
             
             do i = 1, ncoarse_factors
@@ -275,8 +281,9 @@ module multiGridHelmHoltz
             deallocate(multiGrid, factorList)
         end subroutine
 
-        ! Restrict winds from the input, solve from coarse to fine and use
-        ! each pair of potentials as a seed, not as an additive correction.
+        ! In mg mode this loop runs only at factor 1. PETSc restricts residuals
+        ! and prolongs corrections internally. For lsqr and cg_gamg, restrict
+        ! the winds at each factor and seed the next solve with the potentials.
         subroutine solveByMultiGrid(nx, ny, uvel, vvel, cellarea, phi, psi, &
                                     max_Iter, rel_Tol, abs_Tol, div_Tol)
             integer , intent(in) :: nx, ny

@@ -37,14 +37,14 @@ verbose      = .true.
 
 &solver
 ncoarse_levels = 3               ! Production hierarchy: 4, 2, 1.
-max_iterations = 20000            ! Limit for each grid level.
+max_iterations = 20000            ! Outer CG iteration limit for MG.
 abs_tol        = 1d-15
 rel_tol        = 1d-10
 div_tol        = 1d5               ! Read for compatibility; PETSc growth limit is fixed at 1d8.
-solver_type    = 'lsqr'
+solver_type    = 'mg'             ! CG with geometric multigrid V-cycles.
 regularization = 0d0              ! No penalty on the potential amplitudes.
-pole_constraint_weight = 1d0      ! Multiplier for LSQR pole and gauge equations.
-coarse_interpolation_order = 4    ! Cubic transfer of staggered potentials.
+pole_constraint_weight = 1d0      ! Multiplier for MG/LSQR pole and gauge equations.
+coarse_interpolation_order = 4    ! Nested solvers only; MG uses bilinear corrections.
 velocity_interpolation_order = 4  ! Four-point A-to-C and C-to-A interpolation.
 /
 

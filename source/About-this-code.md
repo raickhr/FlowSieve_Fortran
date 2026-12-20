@@ -22,11 +22,33 @@ Initialize PETSc and MPI
 ```
 
 The two stages called “coarse” serve different purposes. A **solver level**
-reduces the number of unknowns to get a starting guess. A **filter length**
+provides a correction or a starting guess. A **filter length**
 specifies a physical averaging scale in kilometres. The decomposition-only
-global examples use three solver levels, while ROMS uses its native grid only.
+global examples use three solver levels, while ROMS uses four levels.
 
 ## One Helmholtz solve
+
+### Geometric multigrid (`solver_type='mg'`)
+
+Only the native grid gets velocity data. CG solves the normal equations
+with one PETSc multiplicative V-cycle per preconditioner application.
+For each cycle, Chebyshev smoothing with a Jacobi preconditioner reduces
+short-scale error. The solver restricts the remaining residual with
+`Pᵀ`, computes a correction on the next coarser operator `Pᵀ H P`,
+adds the interpolated correction and smooths again. Here `H` is the
+current normal operator and `P` uses separate bilinear stencils for
+center and corner potentials. The coarsest solve applies one GAMG cycle;
+its 0.02 graph threshold excludes weak links from aggregation only.
+The hierarchy is reused across velocity pairs and depths.
+
+On a regional grid without regularization, both CG solvers fix one reference φ
+per connected active patch and pins unused unknowns to zero. Compare
+velocities or remove the constant offset per patch before comparing φ.
+With positive regularization the diagonal shift already fixes those modes.
+Verbose output reports the explicitly recomputed relative normal residual,
+not the reconstruction error. The first solve includes PETSc hierarchy setup.
+
+### Nested iteration (`lsqr` or `cg_gamg`)
 
 For each horizontal vector and each depth, `solveByMultiGrid` follows
 the configured factors, normally `4, 2, 1`:
@@ -91,21 +113,29 @@ are reconstructed normally.
 
 ### Solver choices
 
-- **LSQR** works directly on the rectangular system with normalized
+All three solvers use the same potential locations. Set `solver_type` in
+the [namelist](Configuration.md) to select the method.
+
+- **CG with geometric multigrid** (`mg`, default) uses the same global row
+  weights as LSQR and forms the normal equations. The configured factors
+  define the V-cycle, with one GAMG application at the coarsest level.
+- **LSQR** (`lsqr`) works directly on the rectangular system with normalized
   velocity rows and corresponding right-hand sides. It does not form
   the normal matrix. A positive regularization λ appends √λ times the
   identity with zero targets.
-- **CG/GAMG** forms the normal system
+- **CG/GAMG** (`cg_gamg`) forms the normal system
   `(AᵀA + λI)x = Aᵀb` and applies conjugate gradients with PETSc's
   algebraic multigrid preconditioner. It does not apply LSQR's row
   normalization. GAMG's internal levels are distinct from the configured
   grid factors.
 
-Both global solvers operate on the same potential locations.
+Both CG paths use an unpreconditioned residual norm and a GAMG aggregation
+threshold of 0.02. For geometric MG that threshold applies only to the
+coarsest solve.
 
 ## Regional A-grid equations
 
-The ROMS test uses LSQR on a nonperiodic patch. There are no pole or seam
+The ROMS test uses CG with geometric multigrid on a nonperiodic patch. There are no pole or seam
 equations. With `do_land_fill=.true.`, every RHO point participates: first
 extend the input, then restrict and interpolate, solve on the full rectangle
 and interpolate back to centers. Land values count even in the outer two
@@ -135,7 +165,8 @@ in the right column when tracing a case.
 | File I/O | `read_write.F90`, `netcdf_io.F90`, `ncdf_wrapper.F90` | `infer_input_dimensions`, `get_grid_nc`, `read_fields`, NetCDF readers, writers and errors |
 | Preprocessing | `preprocess.F90` | `laplaceSmoothLand` dispatches to `fill2d` for each slice |
 | Solver hierarchy | `multiGridHelmHoltz.F90` | `init_helmholtz`, `solveByMultiGrid`, `helmholtzDecompAllVecFields` |
-| Level transfers | `coarsening.F90`, `interpolation.F90` | `coarsenField`, `prolong_potentials`, `midpoints` |
+| Geometric V-cycle | `helmHoltzDecomp.F90` | `configure_mg`, `build_transfer`, `configure_gamg`, `anchor_regional` |
+| Nested and velocity transfers | `coarsening.F90`, `interpolation.F90` | `coarsenField`, `prolong_potentials`, `midpoints` |
 | PETSc systems | `helmHoltzDecomp.F90` | `set_mat_cgrid`, `set_rhs_cgrid`, `set_lhs_cgrid`, `solve_system`, `get_lhsOnZero_cgrid` |
 | Reconstruction | `operators.F90` | `getPolTorVelFD` differentiates the potentials at faces |
 | Spatial filtering | `filterparallel.F90` | `dividework`, `filter_allvars`, `get_kernel` |
