@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
 import numpy as np
 from netCDF4 import Dataset
+
+# These entry points also run by absolute path from isolated case directories.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from diagnostic_plots import derivative_maps, velocity_maps, native_maps
+from native_a_diagnostics import report_native
 
 EARTH_RADIUS = 6_370_000.0
 
 
 def _read_a_grid(variable, time_index: int = 0) -> np.ndarray:
     """Return one collocated field in (longitude, latitude) order."""
-    values = np.asarray(variable[:])
+    values = np.ma.asarray(variable[:], dtype=float).filled(np.nan)
     if values.ndim == 3:
         values = values[time_index, :, :]
     if values.ndim != 2:
@@ -96,23 +102,6 @@ def _diagnostics(u: np.ndarray, v: np.ndarray, lon: np.ndarray, lat: np.ndarray)
     return divergence, curl
 
 
-def _symmetric_norm(field: np.ndarray):
-    """Center a color scale on zero using the largest finite magnitude."""
-    from matplotlib.colors import TwoSlopeNorm
-
-    finite = field[np.isfinite(field)]
-    limit = max(float(np.max(np.abs(finite))) if finite.size else 0.0, np.finfo(float).eps)
-    return TwoSlopeNorm(vmin=-limit, vcenter=0.0, vmax=limit)
-
-
-def _rms_norm(rms: float):
-    """Show reconstruction errors on a symmetric scale of ten RMS values."""
-    from matplotlib.colors import TwoSlopeNorm
-
-    limit = max(10.0 * rms, np.finfo(float).eps)
-    return TwoSlopeNorm(vmin=-limit, vcenter=0.0, vmax=limit)
-
-
 def main() -> None:
     """Compare the first ERA5 record to the saved decomposition and optionally plot it."""
     parser = argparse.ArgumentParser()
@@ -128,6 +117,7 @@ def main() -> None:
         v = _read_a_grid(ds.variables["v10"])
 
     with Dataset(args.output) as ds:
+        native = getattr(ds, "discretization", "") == "native_a"
         u_div = _read_a_grid(ds.variables["divFree_u10"])
         u_curl = _read_a_grid(ds.variables["curlFree_u10"])
         v_div = _read_a_grid(ds.variables["divFree_v10"])
@@ -185,51 +175,32 @@ def main() -> None:
         "input_curl_l2": _weighted_rms(curl_original, _latitude_band_areas(
             0.5 * (lat[:-1] + lat[1:]), dlon, lat[0], lat[-1])),
     }
+    # Keep the historical *_l2 keys for comparison; they are area RMS, not raw L2.
+    for key in ("divFree_divergence", "curlFree_curl"):
+        metrics[key + "_rms"] = metrics[key + "_l2"]
     for name, value in metrics.items():
         print(f"{name}={value:.6e}")
 
+    if native:
+        matched = report_native(u_div.T, v_div.T, u_curl.T, v_curl.T, lat,
+                                2 * np.pi / len(lon), EARTH_RADIUS, True)
+
     if args.plot_dir is None:
         return
-    import cmocean
-    import matplotlib.pyplot as plt
-
-    args.plot_dir.mkdir(parents=True, exist_ok=True)
-    figure, axes = plt.subplots(2, 3, figsize=(18, 10), constrained_layout=True)
-    for row, fields, name, rms in (
-        (axes[0], (u, u_reconstructed, u_difference), "u", u_difference_rms),
-        (axes[1], (v, v_reconstructed, v_difference), "v", v_difference_rms),
-    ):
-        component_norm = _symmetric_norm(fields[0])
-        titles = (f"Original {name}", f"Reconstructed {name}", f"Difference {name}\narea-RMS={rms:.3e}, max={np.nanmax(np.abs(fields[2])):.3e} m/s")
-        for index, (axis, field, title) in enumerate(zip(row, fields, titles)):
-            image = axis.pcolormesh(np.rad2deg(lon), np.rad2deg(lat), field.T, shading="auto", cmap=cmocean.cm.balance, norm=_rms_norm(rms) if index == 2 else component_norm)
-            figure.colorbar(image, ax=axis, extend="both")
-            axis.set_title(title)
-            axis.set_xlabel("longitude (degrees)")
-            axis.set_ylabel("latitude (degrees)")
-    figure.savefig(args.plot_dir / "velocity_reconstruction.png", dpi=150)
-    plt.close(figure)
-
-    figure, axes = plt.subplots(2, 2, figsize=(12, 10), constrained_layout=True)
-    div_lon, div_lat = lon, lat[1:-1]
-    curl_lon = lon + 0.5 * dlon
-    curl_lat = 0.5 * (lat[:-1] + lat[1:])
-    for row, fields, titles, xcoord, ycoord in (
-        (axes[0], (div_original, div_div), ("Original divergence", "divFree divergence"), div_lon, div_lat),
-        (axes[1], (curl_original, curl_curl), ("Original curl", "curlFree curl"), curl_lon, curl_lat),
-    ):
-        for axis, field, title in zip(row, fields, titles):
-            image = axis.pcolormesh(np.rad2deg(xcoord), np.rad2deg(ycoord), field.T, shading="auto", cmap=cmocean.cm.balance, norm=_symmetric_norm(field))
-            figure.colorbar(image, ax=axis, extend="both")
-            key = title.replace(" ", "_")
-            if key + "_max" in metrics:
-                title += (f"\narea-RMS={metrics[key + '_l2']:.3e}, "
-                          f"max={metrics[key + '_max']:.3e} s⁻¹")
-            axis.set_title(title)
-            axis.set_xlabel("longitude (degrees)")
-            axis.set_ylabel("latitude (degrees)")
-    figure.savefig(args.plot_dir / "decomposed_field_diagnostics.png", dpi=150)
-    plt.close(figure)
+    x, y = np.rad2deg(lon), np.rad2deg(lat)
+    heading = "ERA5 · 10 m wind"
+    if native:
+        native_maps(args.plot_dir / "native_diagnostics.png", heading, x, y, matched)
+    velocity_maps(args.plot_dir / "velocity_reconstruction.png", heading, [
+        (x, y[1:-1], u.T[1:-1], u_reconstructed.T[1:-1], u_difference_rms),
+        (x, y[1:-1], v.T[1:-1], v_reconstructed.T[1:-1], v_difference_rms),
+    ])
+    derivative_maps(args.plot_dir / "decomposed_field_diagnostics.png",
+                    heading + " · independent finite-volume check", [
+        (x, y[1:-1], div_original.T, div_div.T, metrics["divFree_divergence_l2"]),
+        (x + np.rad2deg(dlon)/2, (y[:-1]+y[1:])/2, curl_original.T,
+         curl_curl.T, metrics["curlFree_curl_l2"]),
+    ], independent=True)
 
 
 if __name__ == "__main__":

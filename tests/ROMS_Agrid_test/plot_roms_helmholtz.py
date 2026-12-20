@@ -1,12 +1,16 @@
 """Check one ROMS record on its native RHO grid and plot wet-only errors."""
 
 import argparse
+import sys
 from pathlib import Path
 
-import cmocean
-import matplotlib.pyplot as plt
 import numpy as np
 from netCDF4 import Dataset
+
+# These entry points also run by absolute path from isolated case directories.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from diagnostic_plots import derivative_maps, velocity_maps, native_maps
+from native_a_diagnostics import report_native
 
 RADIUS = 6_370_000.0
 
@@ -39,23 +43,6 @@ def derivatives(u, v, lat, dlon):
     return div, curl, area, dual
 
 
-def plot_maps(path, heading, panels, units):
-    """Draw pairs of maps on their own physical axes. Gray indicates no data."""
-    fig, axes = plt.subplots(len(panels) // 2, 2, figsize=(17, 3.1 * len(panels) / 2),
-                             layout="constrained")
-    fig.suptitle(heading, fontsize=15)
-    cmap = cmocean.cm.balance.copy()
-    cmap.set_bad("#cecece")
-    for ax, (label, field, x, y, limit) in zip(axes.flat, panels):
-        limit = max(limit, 1e-20)
-        image = ax.pcolormesh(x, y, field, shading="auto", cmap=cmap,
-                              vmin=-limit, vmax=limit)
-        ax.set(title=label, xlabel="Longitude (°E)", ylabel="Latitude (°N)")
-        fig.colorbar(image, ax=ax, label=units, extend="both")
-    fig.savefig(path, dpi=150)
-    plt.close(fig)
-
-
 def diagnose(src, dst, names, tag, title, plot_dir):
     """Check one horizontal velocity pair and compare both components."""
     x = src["lon_rho"][0, :].data
@@ -81,6 +68,10 @@ def diagnose(src, dst, names, tag, title, plot_dir):
     u, v = (read(src, k) for k in names)
     cu, cv = (read(dst, "curlFree_" + k) for k in names)
     du, dv = (read(dst, "divFree_" + k) for k in names)
+    if getattr(dst, "discretization", "") == "native_a":
+        matched = report_native(du, dv, cu, cv, lat[:, 0], dlon, RADIUS, False, tag + ".")
+        if plot_dir:
+            native_maps(plot_dir / f"{tag}_native_diagnostics.png", title, x, y, matched)
     ru, rv = cu + du, cv + dv
     eu, ev = ru - u, rv - v
     div, curl, area, dual = derivatives(u, v, lat, dlon)
@@ -97,28 +88,26 @@ def diagnose(src, dst, names, tag, title, plot_dir):
     relative = np.hypot(urms / stats(u, weights)[0], vrms / stats(v, weights)[0]) / np.sqrt(2)
     print(f"{tag}.combined_rms_m_s={np.hypot(urms, vrms)/np.sqrt(2):.8e}")
     print(f"{tag}.relative_l2={relative:.8e}")
-    umax, vmax = np.nanmax(np.abs(u)), np.nanmax(np.abs(v))
-    plot_maps(plot_dir / f"{tag}_velocity_reconstruction.png", title, [
-        ("Original U", u, x, y, umax), ("Original V", v, x, y, vmax),
-        ("Reconstructed U", ru, x, y, umax), ("Reconstructed V", rv, x, y, vmax),
-        (f"U error · RMS {urms:.3e}", eu, x, y, 10 * urms),
-        (f"V error · RMS {vrms:.3e}", ev, x, y, 10 * vrms)], "m/s")
-    xc, yc = (x[1:] + x[:-1]) / 2, (y[1:] + y[:-1]) / 2
-    plot_maps(plot_dir / f"{tag}_decomposed_field_diagnostics.png", title, [
-        ("Input divergence", div, x[1:-1], y[1:-1], 1e-5),
-        ("Divergence of divergence-free part", div_err, x[1:-1], y[1:-1], 1e-6),
-        ("Input curl", curl, xc, yc, 1e-5),
-        ("Curl of curl-free part", curl_err, xc, yc, 1e-6)], "s⁻¹")
+    if plot_dir:
+        velocity_maps(plot_dir / f"{tag}_velocity_reconstruction.png", title, [
+            (x, y, u, ru, urms), (x, y, v, rv, vrms),
+        ])
+        xc, yc = (x[1:] + x[:-1]) / 2, (y[1:] + y[:-1]) / 2
+        derivative_maps(plot_dir / f"{tag}_decomposed_field_diagnostics.png",
+                        title + " · independent finite-volume check", [
+            (x[1:-1], y[1:-1], div, div_err, stats(div_err, area)[0]),
+            (xc, yc, curl, curl_err, stats(curl_err, dual)[0]),
+        ], independent=True)
     if not relative < 1:
         raise ValueError(f"{tag}: reconstruction no better than zero velocity")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for option in ("--input", "--output", "--plot-dir"):
+    for option in ("--input", "--output"):
         parser.add_argument(option, type=Path, required=True)
+    parser.add_argument("--plot-dir", type=Path, help="Omit to print metrics only.")
     args = parser.parse_args()
-    args.plot_dir.mkdir(exist_ok=True, parents=True)
     with Dataset(args.input) as src, Dataset(args.output) as dst:
         for coord in ("lon_rho", "lat_rho", "s_rho", "ocean_time"):
             np.testing.assert_allclose(dst[coord][:], src[coord][:], rtol=0, atol=1e-10)

@@ -478,8 +478,104 @@ module operators
         torVvel = -gradX_psi
     end subroutine
 
+    pure subroutine biased_derivative(k,n,step,wrap,index,weight)
+        ! Third-order D+ = (-2,-3,6,-1)/(6h) at offsets -1:2.
+        ! D- is its negative reflection. Unlike centered differences both
+        ! see the alternating mode. Use first differences at open ends.
+        integer, intent(in) :: k,n,step
+        logical, intent(in) :: wrap
+        integer, intent(out) :: index(4)
+        real(real_kind), intent(out) :: weight(4)
+        index = k + step*[-1,0,1,2]
+        weight = step*[-2,-3,6,-1]/6.0_real_kind
+        if (wrap) then
+            index = modulo(index-1,n)+1
+        else if (minval(index)<1 .or. maxval(index)>n) then
+            weight = step*[0,-1,1,0]
+            ! Regional exterior ghosts: phi=0 east/north, psi=0 west/south.
+            where (index<1 .or. index>n)
+                weight = 0
+                index = k
+            end where
+        endif
+    end subroutine
+
+    pure subroutine native_row(i,j,nx,ny,global,east,dx,dy,cols,w)
+        ! Shared by PETSc assembly and output. First four coefficients
+        ! act on phi, last four on psi. Columns are zero-based.
+        integer, intent(in) :: i,j,nx,ny
+        logical, intent(in) :: global,east
+        real(real_kind), intent(in) :: dx,dy
+        integer, intent(out) :: cols(8)
+        real(real_kind), intent(out) :: w(8)
+        integer :: a(4),b(4)
+        if (east) then
+            call biased_derivative(i,nx,1,global,a,w(:4))
+            call biased_derivative(j,ny-merge(1,0,global),-1,.false.,b,w(5:))
+            cols(:4) = a-1+(j-1)*nx
+            cols(5:) = nx*ny+i-1+(b-1)*nx
+            w(:4) = -w(:4)/dx
+            w(5:) = w(5:)/dy
+        else
+            call biased_derivative(j,ny,1,.false.,a,w(:4))
+            call biased_derivative(i,nx,-1,global,b,w(5:))
+            cols(:4) = i-1+(a-1)*nx
+            cols(5:) = nx*ny+b-1+(j-1)*nx
+            w(:4) = -w(:4)/dy
+            w(5:) = -w(5:)/dx
+        endif
+    end subroutine
+
+    pure function native_dx(dx,latitude,j,nx,global) result(width)
+        ! The auxiliary southern cap equation needs a finite zonal scale.
+        real(real_kind), intent(in) :: dx,latitude(:)
+        integer, intent(in) :: j,nx
+        logical, intent(in) :: global
+        real(real_kind) :: width
+        width = dx
+        if (global) then
+            width = radius*2*acos(-1.0_real_kind)/nx
+            if (j==1) then
+                width = width*cos(0.5_real_kind*(latitude(1)+latitude(2)))
+            else
+                width = width*cos(latitude(j))
+            endif
+        endif
+    end function
+
+    subroutine native_velocity(phi,psi,dx,dy,lat,global,pu,tu,pv,tv)
+        real(real_kind), intent(in) :: phi(:,:),psi(:,:),dx(:,:),dy(:,:),lat(:,:)
+        logical, intent(in) :: global
+        real(real_kind), intent(out) :: pu(:,:),tu(:,:),pv(:,:),tv(:,:)
+        real(real_kind), allocatable :: potentials(:)
+        real(real_kind) :: w(8),width
+        integer :: nx,ny,i,j,cols(8)
+        nx=size(phi,1)
+        ny=size(phi,2)
+        allocate(potentials(0:2*nx*ny-1))
+        ! Avoid full-domain RESHAPE temporaries on rank zero's stack.
+        do j=1,ny
+            potentials((j-1)*nx:j*nx-1)=phi(:,j)
+            potentials((ny+j-1)*nx:(ny+j)*nx-1)=psi(:,j)
+        end do
+        pu=0; tu=0; pv=0; tv=0
+        do j=1,ny-merge(1,0,global)
+            do i=1,nx
+                width=native_dx(dx(i,j),lat(i,:),j,nx,global)
+                if (.not.global .or. j>1) then
+                    call native_row(i,j,nx,ny,global,.true.,width,dy(i,j),cols,w)
+                    pu(i,j)=dot_product(w(:4),potentials(cols(:4)))
+                    tu(i,j)=dot_product(w(5:),potentials(cols(5:)))
+                endif
+                call native_row(i,j,nx,ny,global,.false.,width,dy(i,j),cols,w)
+                pv(i,j)=dot_product(w(:4),potentials(cols(:4)))
+                tv(i,j)=dot_product(w(5:),potentials(cols(5:)))
+            end do
+        end do
+    end subroutine
+
     subroutine getPolTorVelFD(psi, phi, centerDX, centerDy, lat, targetU, targetV, polUvel, torUvel, polVvel, torVvel, active)
-        ! Reconstruct curl-free and divergence-free velocities on faces, returning them to centers for A-grid output.
+        ! Apply the same velocity operator used by the solve. Only interpolated_c returns face values to centers.
         use interpolation, only: midpoints
         real(real_kind), intent(in) :: psi(:,:), phi(:,:), centerDX(:,:), centerDy(:,:), lat(:,:), targetU(:,:), targetV(:,:)
         logical, intent(in) :: active(:,:)
@@ -497,6 +593,16 @@ module operators
         nu = merge(nx,nx-1,periodic)
         dlon = 2*acos(-1.0_real_kind)/nx
         dlat = sum(lat(1,2:ny)-lat(1,1:ny-1))/(ny-1)
+
+        if (config%discretization == 'native_a') then
+            call native_velocity(phi,psi,centerDX,centerDY,lat,periodic,polUvel,torUvel,polVvel,torVvel)
+            if (periodic) then
+                ! Unsolved coordinate-singular components, excluded from norms.
+                polUvel(:,[1,ny]) = targetU(:,[1,ny])
+                polVvel(:,ny) = targetV(:,ny)
+            endif
+            return
+        endif
 
         ! Differentiate at the same faces and with the same metrics as the
         ! C-grid system, regardless of the requested output placement.

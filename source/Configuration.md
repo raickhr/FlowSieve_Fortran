@@ -8,9 +8,9 @@ Start with the closest working file:
 
 | Case | Namelist relative to the repository root |
 | --- | --- |
-| Global collocated 10 m winds, CG with geometric multigrid | `tests/ERA5_U10_helmholtz_decomp_test/flowsieve.in` |
-| Global staggered analytical winds, LSQR | `tests/analytical_vel_Helmholtz_decomp_test/production/flowsieve.in` |
-| Regional ROMS RHO-point currents, zero extension and masked output | `tests/ROMS_Agrid_test/flowsieve.in` |
+| Global collocated 10 m winds, native A-grid CG + GMG | `tests/ERA5_U10_helmholtz_decomp_test/flowsieve.in` |
+| Global staggered analytical winds, native C-grid CG + GMG | `tests/analytical_vel_Helmholtz_decomp_test/production/flowsieve.in` |
+| Regional ROMS RHO-point currents, native A-grid, zero extension and masked output | `tests/ROMS_Agrid_test/flowsieve.in` |
 | Mixed scalar and vector list syntax, not a bundled regional case | `tests/flowsieve.in` |
 
 ## How the file is read
@@ -119,16 +119,17 @@ time and level metadata. Turning both off still invokes the reload path.
 | `abs_tol` | real, set | Absolute convergence tolerance passed to PETSc. |
 | `rel_tol` | real, set | Relative solver tolerance. It is not the relative reconstruction error of the wind. |
 | `div_tol` | real, set | Read for compatibility. The current solve sets PETSc's residual-growth threshold to `1d8` instead. This is unrelated to physical divergence. |
+| `discretization` | string, `'auto'` | `'native_c'` takes C-grid faces; `'interpolated_c'` transfers A-grid winds to faces and back; `'native_a'` solves directly at A-grid locations. Auto preserves the old behavior: native C for C input, interpolated C otherwise. Masked native A requires land fill. |
 | `solver_type` | string, `'mg'` | `'lsqr'` solves a row-scaled rectangular problem. `'cg_gamg'` solves normal equations using CG with GAMG preconditioning. `'mg'` uses CG with geometric V-cycles on the normal equations of the LSQR operator. |
 | `regularization` | real, `0d0` | Zero disables the penalty. Positive λ adds a diagonal shift λ to the CG normal matrix, or rows scaled by √λ with zero targets for LSQR. |
 | `pole_constraint_weight` | real, `1d0` | LSQR and MG multiplier on the pole-consistency and gauge equations, not the velocity rows. Keep positive to retain both constraints. |
 | `coarse_interpolation_order` | integer, `2` | Nested initial guesses only (MG uses bilinear corrections): `2` for linear or `4` for four-point Lagrange interpolation along each axis. |
-| `velocity_interpolation_order` | integer, `2` | A-grid wind transfer to faces and back: `2` for averaging or `4` for the four-point midpoint stencil. Native C-grid winds bypass it. |
+| `velocity_interpolation_order` | integer, `2` | Only `'interpolated_c'`: centered Lagrange midpoints of order `2`, `4`, `6` or `8`. Drops by two orders at a time near open edges or missing samples. Both native methods bypass it. |
 
 Omitting `solver_type` selects CG with geometric multigrid (`'mg'`), which
 requires at least two levels. For a single level, explicitly select
-`'lsqr'` or `'cg_gamg'`. The ERA5 example uses `rel_tol=1d-10`,
-`regularization=0d0` and fourth-order velocity interpolation. To compare solvers,
+`'lsqr'` or `'cg_gamg'`. The production examples use `rel_tol=1d-12` and
+`regularization=0d0`. ERA5 and ROMS select `native_a`, the analytical case `native_c`. To compare solvers,
 change only `solver_type`, keep the same hierarchy and inspect the physical
 diagnostics as well as PETSc convergence. Global LSQR and MG use the same row weights; CG/GAMG does not. For the numerical details see [Program workflow](About-this-code.md).
 
@@ -217,8 +218,8 @@ defaults are suitable.
 The reader replaces magnitudes above `1d20` with zero. When filling is
 enabled, nonfinite values are also zeroed before applying the mask rules.
 The regional A-grid decomposition derives its mask before this replacement.
-Enabling filling includes land in the interpolation stencils and velocity
-equations. It does not establish a no-flow boundary condition. Output
+Enabling filling includes land in the velocity equations and, for
+`interpolated_c`, in the interpolation stencils. It does not establish a no-flow boundary condition. Output
 land points use the NetCDF missing value, not the interpolation value.
 
 ## Complete ERA5 example

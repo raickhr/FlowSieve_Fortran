@@ -18,7 +18,7 @@ module helmHoltzDecomp
 
     implicit none
 
-    ! Each explicit velocity grid owns a distributed face operator and a
+    ! Each explicit velocity grid owns a distributed velocity operator and a
     ! reusable solver. PCMG manages its correction grids inside the native
     ! solver; nested iteration instead creates one solver per wind grid.
     type :: linearSystemMat
@@ -1021,7 +1021,7 @@ contains
         end do
     end subroutine regional_rows
 
-    ! Apply identical global face weights to the operator and RHS for
+    ! Apply identical global velocity weights to the operator and RHS for
     ! LSQR and geometric MG. Nested CG/GAMG uses unnormalized rows.
     logical function scaled_faces()
         scaled_faces = config%solver_type == 'lsqr' .or. config%solver_type == 'mg'
@@ -1100,21 +1100,28 @@ contains
     end subroutine
 
     subroutine build_transfer(P,fx,fy,cx,cy,regional,padded)
-        ! Bilinear prolongation in logical coordinates. Phi uses centers,
-        ! psi uses corners. Only the native regional psi array has padding.
+        ! Bilinear prolongation in logical coordinates. C-grid psi uses
+        ! corners with regional padding; native A uses collocated samples.
         Mat, intent(out) :: P
         integer, intent(in) :: fx,fy,cx,cy
         logical, intent(in) :: regional,padded
         PetscInt :: m,n,lo,hi,row,col
         integer :: fs,cs,i,j,a,b,ix,iy,q
-        logical :: corner
+        logical :: corner,native
+        integer :: pad
         real(dbl_kind) :: x,y,w
         ! Rows and columns store phi first, then psi. The fine and coarse
         ! psi strides differ because regional correction grids omit padding.
         fs=fx-merge(1,0,regional.and..not.padded)
         cs=cx-merge(1,0,regional)
-        m=fx*fy+fs*(fy-1)
-        n=cx*cy+cs*(cy-1)
+        native=config%discretization=='native_a'
+        pad=merge(0,1,full_psi())
+        if (native) then
+            fs=fx
+            cs=cx
+        endif
+        m=fx*fy+fs*(fy-pad)
+        n=cx*cy+cs*(cy-pad)
         call MatCreateAIJ(PETSC_COMM_WORLD,PETSC_DECIDE,PETSC_DECIDE,m,n,4,PETSC_NULL_INTEGER_ARRAY, &
                           4,PETSC_NULL_INTEGER_ARRAY,P,ierr)
         if (ierr /= 0) error stop 'MG interpolation allocation failed'
@@ -1126,7 +1133,7 @@ contains
                 q=row-fx*fy
                 i=mod(q,fs)
                 j=q/fs
-                if (regional.and.i==fx-1) cycle
+                if (regional.and..not.native.and.i==fx-1) cycle
                 x=(i+1.0d0)*cx/fx-1
                 y=(j+1.0d0)*cy/fy-1
                 if (.not.regional) y=(j+0.5d0)*(cy-1)/(fy-1)-0.5d0
@@ -1137,17 +1144,23 @@ contains
                 y=(j+0.5d0)*cy/fy-0.5d0
                 if (.not.regional) y=dble(j)*(cy-1)/(fy-1)
             endif
+            if (native) then
+                ! Both native potentials are collocated, not half a cell apart.
+                x=dble(i)*cx/fx
+                y=dble(j)*(cy-1)/(fy-1)
+                if (regional) x=dble(i)*(cx-1)/(fx-1)
+            endif
             ! Regional psi is zero at perimeter corners; phi extends
             ! constantly. Global longitude wraps and phi includes both poles.
             do b=floor(y),floor(y)+1
                 do a=floor(x),floor(x)+1
                     w=(1-abs(x-a))*(1-abs(y-b))
                     if (w==0) cycle
-                    if (regional.and.corner) then
+                    if (regional.and.corner.and..not.native) then
                         if (a<0.or.a>=cs.or.b<0.or.b>=cy-1) cycle
                     endif
                     ix=merge(max(0,min(cx-1,a)),modulo(a,cx),regional)
-                    iy=max(0,min(cy-1-merge(1,0,corner),b))
+                    iy=max(0,min(cy-1-merge(pad,0,corner),b))
                     col=merge(cx*cy+iy*cs,iy*cx,corner)+ix
                     call MatSetValue(P,row,col,w,ADD_VALUES,ierr)
                     if (ierr /= 0) error stop 'MG interpolation insertion failed'
@@ -1234,8 +1247,32 @@ contains
         if (ierr /= 0) error stop 'GAMG threshold failed'
     end subroutine
 
+    logical function full_psi()
+        ! Only regional native A has a velocity pair and two potentials at every point.
+        full_psi = config%discretization == 'native_a' .and. config%domain_type == 'regional'
+    end function
+
+    subroutine native_equation(row,n_u,nx,ny,dx,dy,lat,i,j,cols,w,factor)
+        ! Use the same row normalization for A and b, including the polar cap.
+        integer, intent(in) :: row,n_u,nx,ny
+        real(real_kind), intent(in) :: dx(:,:),dy(:,:),lat(:,:)
+        integer, intent(out) :: i,j,cols(8)
+        real(real_kind), intent(out) :: w(8),factor
+        real(real_kind) :: width
+        logical :: global,east
+        global=config%domain_type=='global'
+        east=row<n_u
+        i=mod(row,nx)+1
+        j=merge(row,row-n_u,east)/nx+1
+        if (east.and.global) j=j+1
+        width=native_dx(dx(i,j),lat(i,:),j,nx,global)
+        call native_row(i,j,nx,ny,global,east,width,dy(i,j),cols,w)
+        factor=dy(i,j)
+        if (global.and.scaled_faces()) factor=1/sqrt(sum(w*w))
+    end subroutine
+
     subroutine set_mat_cgrid(self, nx, ny, dx, dy, lat, wet)
-        ! Assemble owned face, pole and gauge rows once per grid level, then configure the reusable PETSc solver.
+        ! Assemble owned velocity, pole and gauge rows once per grid level, then configure the reusable PETSc solver.
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
         real(kind=real_kind), intent(in) :: dx(nx,ny), dy(nx,ny), lat(nx,ny)
@@ -1245,8 +1282,13 @@ contains
         real(kind=real_kind) :: dlat, dlon, scale_length, cosp, row_scale, row_norm
         real(kind=dbl_kind) :: t_assembly
 
-        logical :: regional
+        logical :: regional,native
+        integer :: cols(8),k
+        real(real_kind) :: w(8),factor
         logical, intent(in) :: wet(nx,ny)
+
+        native = config%discretization == 'native_a'
+        if (native.and.any(.not.wet)) error stop 'native_a needs land filling on a masked grid'
 
         regional = config%domain_type == 'regional'
         ! Global longitude is periodic: retain one face per longitude cell
@@ -1260,10 +1302,14 @@ contains
             if (config%grid_type == 'C' .or. .not. (scaled_faces() .or. config%solver_type == 'cg_gamg')) &
                 error stop 'regional Helmholtz supports A-grid lsqr, mg or cg_gamg'
             n_u = (nx-1)*ny
+            if (native) then
+                n_u=nx*ny
+                n_v=nx*ny
+            endif
             base_rows = n_u + n_v
         endif
         n_rows = base_rows
-        n_cols = int(nx*ny + nx*(ny-1), kind=kind(n_cols))
+        n_cols = nx*ny + n_v
         if (trim(adjustl(config%solver_type)) == 'lsqr' .and. config%regularization > 0.0_real_kind) then
             n_rows = base_rows + n_cols
         endif
@@ -1274,7 +1320,8 @@ contains
         dlon = 2.0_real_kind*acos(-1.0_real_kind) / real(nx,real_kind)
         scale_length = real(radius,real_kind) * dlat
 
-        if (config%verbose .and. rank == 0) write(*,*) 'TRACE: C-grid matrix assembly start', nx, ny, n_rows, n_cols
+        if (config%verbose .and. rank == 0) &
+            write(*,*) 'TRACE: ',trim(config%discretization),' matrix assembly start', nx, ny, n_rows, n_cols
 
         call MatCreate(PETSC_COMM_WORLD, self%A, ierr)
         call MatSetSizes(self%A, PETSC_DECIDE, PETSC_DECIDE, n_rows, n_cols, ierr)
@@ -1282,11 +1329,18 @@ contains
         call MatSetUp(self%A, ierr)
         call MatGetOwnershipRange(self%A, first, last, ierr)
 
-        if (regional) then
+        if (regional.and..not.native) then
             call regional_rows(self, nx, ny, dx, dy, wet, first, last, n_u, base_rows, scale_length)
         else
         do row = first, last-1
-            if (row < n_u) then
+            if (native.and.row<n_u+n_v) then
+                call native_equation(row,n_u,nx,ny,dx,dy,lat,i,j,cols,w,factor)
+                do k=1,8
+                    if (w(k)==0) cycle
+                    call MatSetValue(self%A,row,cols(k),factor*w(k),ADD_VALUES,ierr)
+                    if (ierr/=0) error stop 'native velocity row insertion failed'
+                end do
+            else if (row < n_u) then
                 q = row
                 i = mod(q, nx) + 1
                 j = q/nx + 2
@@ -1339,7 +1393,7 @@ contains
                 call MatSetValue(self%A, row, psi_ij, value, ADD_VALUES, ierr)
                 value = -row_scale * scale_length/dx_spherical
                 call MatSetValue(self%A, row, psi_ipj, value, ADD_VALUES, ierr)
-            else if (row < n_u+n_v+2*nx) then
+            else if (.not.regional.and.row < n_u+n_v+2*nx) then
                 q = row-n_u-n_v
                 i = mod(q,nx) + 1
                 if (q < nx) then
@@ -1357,11 +1411,11 @@ contains
                 endif
                 call MatSetValue(self%A, row, phi_ij, dble(row_scale), ADD_VALUES, ierr)
                 call MatSetValue(self%A, row, phi_ipj, -dble(row_scale), ADD_VALUES, ierr)
-            else if (row == base_rows-2) then
+            else if (.not.regional.and.row == base_rows-2) then
                 row_scale = 1.0_real_kind
                 if (scaled_faces()) row_scale = config%pole_constraint_weight
                 call MatSetValue(self%A, row, int(0,kind=kind(row)), dble(row_scale), ADD_VALUES, ierr)
-            else if (row == base_rows-1) then
+            else if (.not.regional.and.row == base_rows-1) then
                 row_scale = 1.0_real_kind
                 if (scaled_faces()) row_scale = config%pole_constraint_weight
                 call MatSetValue(self%A, row, int(nx*ny,kind=kind(row)), dble(row_scale), ADD_VALUES, ierr)
@@ -1369,9 +1423,9 @@ contains
                 q = row - base_rows
                 call MatSetValue(self%A, row, q, sqrt(dble(config%regularization)), ADD_VALUES, ierr)
             else
-                error stop 'Unexpected C-grid matrix row'
+                error stop 'Unexpected Helmholtz matrix row'
             endif
-            if (ierr /= 0) error stop 'C-grid matrix value insertion failed'
+            if (ierr /= 0) error stop 'Helmholtz matrix value insertion failed'
         end do
         endif
         call MatAssemblyBegin(self%A, MAT_FINAL_ASSEMBLY, ierr)
@@ -1387,7 +1441,7 @@ contains
             call MatTransposeMatMult(self%A, self%A, MAT_INITIAL_MATRIX, PETSC_DEFAULT_REAL, self%normalA, ierr)
             if (ierr /= 0) error stop 'MatTransposeMatMult failed'
             self%normalA_ready = .true.
-            if (regional .and. config%regularization == 0) &
+            if (regional .and. .not.native .and. config%regularization == 0) &
                 call anchor_regional(self%normalA,wet)
             if (config%regularization > 0.0_real_kind) then
                 call MatShift(self%normalA, dble(config%regularization), ierr)
@@ -1432,7 +1486,7 @@ contains
             call KSPGetPC(self%ksp, pc, ierr)
             if (ierr /= 0) error stop 'KSPGetPC failed'
             if (trim(adjustl(config%solver_type)) == 'lsqr') then
-                ! Production LSQR uses the rectangular face matrix directly.
+                ! Production LSQR uses the velocity matrix directly.
                 ! Unlike both CG paths, it does not assemble A-transpose A.
                 call PCSetType(pc, PCNONE, ierr)
             else
@@ -1454,7 +1508,7 @@ contains
     end subroutine set_mat_cgrid
 
     subroutine set_rhs_cgrid(self, nx, ny, centerDx, centerDy, lat, uvel, vvel, wet)
-        ! Map winds to faces on rank zero and assemble b collectively. CG also needs the product A-transpose b.
+        ! Rank zero packs the requested grid layout. All ranks assemble b and, for CG, form transpose(A) b.
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
         real(kind=real_kind), intent(in) :: centerDx(nx,ny), centerDy(nx,ny), lat(nx,ny)
@@ -1468,9 +1522,10 @@ contains
         real(kind=real_kind) :: row_scale, row_norm
         real(kind=dbl_kind) :: t_rhs
 
-        integer :: first_u, last_u
-        ! Both layouts use all internal north faces. A regional grid has
-        ! no seam, poles or gauge rows, and includes the outer latitude bands.
+        integer :: first_u, last_u,cols(8)
+        real(real_kind) :: w(8),factor,wind
+        ! Start with the staggered counts. Regional native A instead fits both
+        ! components at every center, including the filled land points.
         periodic = config%domain_type == 'global'
         first_u = merge(2,1,periodic)
         last_u = merge(ny-1,ny,periodic)
@@ -1481,11 +1536,21 @@ contains
         dlat = sum(lat(1,2:ny)-lat(1,1:ny-1)) / real(max(1,ny-1),real_kind)
         scale_length = real(radius,real_kind) * dlat
         dlon = 2.0_real_kind*acos(-1.0_real_kind) / real(nx,real_kind)
-        allocate(u_c(nx,ny), v_c(nx,ny-1))
-        u_c = 0.0_real_kind
-        v_c = 0.0_real_kind
-        if (rank == 0) then
-            if (config%verbose) write(*,*) 'TRACE: C-grid RHS input maxima', maxval(abs(uvel)), maxval(abs(vvel))
+        if (config%discretization=='native_a') then
+            if (rank==0) then
+                if (.not.periodic) then
+                    n_u=nx*ny
+                    n_v=nx*ny
+                endif
+                do row=0,n_u+n_v-1
+                    call native_equation(row,n_u,nx,ny,centerDx,centerDy,lat,i,j,cols,w,factor)
+                    wind=merge(uvel(i,j),vvel(i,j),row<n_u)
+                    call VecSetValue(self%y_local,row,factor*wind,INSERT_VALUES,ierr)
+                    if (ierr/=0) error stop 'native velocity RHS insertion failed'
+                end do
+            endif
+        else if (rank==0) then
+            allocate(u_c(nx,ny), v_c(nx,ny-1),source=0.0_real_kind)
             if (trim(adjustl(config%grid_type)) == 'C') then
                 u_c = uvel(1:nx,1:ny)
                 v_c = vvel(1:nx,1:ny-1)
@@ -1544,7 +1609,7 @@ contains
             if (ierr /= 0) error stop 'MatMultTranspose failed for RHS'
         endif
         if (config%verbose .and. rank == 0) write(*,'(A,F10.3,A)') 'PROFILE RHS assembly: ', MPI_Wtime()-t_rhs, ' s'
-        deallocate(u_c,v_c)
+        if (allocated(u_c)) deallocate(u_c,v_c)
     end subroutine set_rhs_cgrid
 
     subroutine reset_rhs_cgrid(self, nx, ny, centerDx, centerDy, lat, uvel, vvel, wet)
@@ -1567,7 +1632,7 @@ contains
         PetscInt :: nphi
 
         ! Use exactly the column layout of set_mat_cgrid/get_lhsOnZero_cgrid.
-        ! There are no PETSc columns for the padded psi row.
+        ! Only the regional native A layout includes the last psi row.
         call VecSet(self%x_local, 0.0d0, ierr)
         nphi = int(nx*ny, kind=kind(nphi))
         if (rank == 0) then
@@ -1575,7 +1640,7 @@ contains
                 do i=1,nx
                     q = (i-1) + (j-1)*nx
                     call VecSetValue(self%x_local, q, dble(phi(i,j)), INSERT_VALUES, ierr)
-                    if (j < ny) call VecSetValue(self%x_local, nphi+q, dble(psi(i,j)), INSERT_VALUES, ierr)
+                    if (j < ny.or.full_psi()) call VecSetValue(self%x_local, nphi+q, dble(psi(i,j)), INSERT_VALUES, ierr)
                 end do
             end do
         endif
@@ -1643,7 +1708,7 @@ contains
         if (ierr /= 0) error stop 'MPI_Gatherv solution failed'
 
         if (rank == 0) then
-            if (totalSize /= nx*ny+nx*(ny-1)) error stop 'unexpected C-grid solution size'
+            if (totalSize /= nx*(2*ny-merge(0,1,full_psi()))) error stop 'unexpected solution size'
             phi = 0.0_real_kind
             psi = 0.0_real_kind
             do j=1,ny
@@ -1652,7 +1717,7 @@ contains
                 end do
             end do
             offset = nx*ny
-            do j=1,ny-1
+            do j=1,ny-merge(0,1,full_psi())
                 do i=1,nx
                     psi(i,j) = gathered(offset+(i-1)+(j-1)*nx+1)
                 end do
@@ -1716,7 +1781,7 @@ contains
         if (ierr /= 0) error stop "KSPSetTolerances failed"
 
         if (config%verbose) then
-            ! Measure the seed against the face equations. This diagnostic
+            ! Measure the seed against the velocity equations. This diagnostic
             ! is independent of the stopping test chosen by PETSc.
             block
                 Vec :: residual

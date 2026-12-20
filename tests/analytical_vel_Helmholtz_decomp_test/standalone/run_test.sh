@@ -35,6 +35,6 @@ NETCDF_PREFIX=${NETCDF_PREFIX:-/opt/homebrew/opt/netcdf}
 
 "$PYTHON" "$PYTHON_SCRIPT" \
     --verify "$TEST_DIR/output/fortran_output.nc" \
-    --plot-dir "$TEST_DIR/plots" --tolerance 1.0e-6
+    --plot-dir "$TEST_DIR/plots" --tolerance 1.0e-6 | tee "$TEST_DIR/output/diagnostics.txt"
 
 echo "Standalone C-grid test artifacts: $TEST_DIR"

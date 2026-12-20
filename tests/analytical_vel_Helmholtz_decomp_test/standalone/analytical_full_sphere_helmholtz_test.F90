@@ -188,7 +188,8 @@ contains
         Vec :: b, normal_b, x
         KSP :: ksp
         PC :: pc
-        PetscScalar, pointer :: xptr(:)
+        PetscScalar, allocatable :: values(:)
+        PetscInt, allocatable :: indices(:)
         PetscInt :: row_count, col_count
         integer :: i, j
 
@@ -218,8 +219,9 @@ contains
         call MatAssemblyEnd(A, MAT_FINAL_ASSEMBLY, ierr)
         call VecAssemblyBegin(b, ierr)
         call VecAssemblyEnd(b, ierr)
-        ! Match the production solver: form the normal-equation operator and
-        ! right-hand side, then solve with CG and GAMG preconditioning.
+        ! This serial reference uses normal equations and GAMG, not the
+        ! geometric V-cycles of the production examples. Form the
+        ! operator and right-hand side before setting up CG.
         call MatTransposeMatMult(A, A, MAT_INITIAL_MATRIX, PETSC_DEFAULT_REAL, normalA, ierr)
         if (ierr /= 0) error stop 'MatTransposeMatMult failed'
         call VecCreate(PETSC_COMM_SELF, normal_b, ierr)
@@ -238,18 +240,24 @@ contains
         call KSPSolve(ksp, normal_b, x, ierr)
         if (ierr /= 0) error stop 'KSPSolve failed'
 
-        call VecGetArrayRead(x, xptr, ierr)
+        ! COMM_SELF owns the full vector. Use the indexed PETSc API as in
+        ! production rather than assuming a compiler-specific pointer ABI.
+        allocate(values(col_count), indices(col_count))
+        do i = 1, col_count
+            indices(i) = i-1
+        end do
+        call VecGetValues(x, col_count, indices, values, ierr)
+        if (ierr /= 0) error stop 'VecGetValues failed'
         do j = 1, ny
             do i = 1, nx
-                phi(i, j) = real(xptr(i + (j - 1) * nx), dp)
+                phi(i, j) = real(values(i + (j - 1) * nx), dp)
             end do
         end do
         do j = 1, ny - 1
             do i = 1, nx - 1
-                psi(i, j) = real(xptr(nx * ny + i + (j - 1) * (nx - 1)), dp)
+                psi(i, j) = real(values(nx * ny + i + (j - 1) * (nx - 1)), dp)
             end do
         end do
-        call VecRestoreArrayRead(x, xptr, ierr)
         call KSPDestroy(ksp, ierr)
         call VecDestroy(x, ierr)
         call VecDestroy(normal_b, ierr)

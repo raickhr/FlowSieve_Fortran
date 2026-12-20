@@ -36,16 +36,15 @@ verbose      = .true.
 /
 
 &solver
-ncoarse_levels = 3               ! Production hierarchy: 4, 2, 1.
-max_iterations = 20000            ! Outer CG iteration limit for MG.
+! Fit velocities at their original locations; do not interpolate winds.
+discretization = 'native_a'
+solver_type    = 'mg'         ! CG with geometric multigrid V-cycles.
+ncoarse_levels = 3            ! Includes the original grid (factor 1).
+max_iterations = 20000        ! Outer CG iteration limit.
 abs_tol        = 1d-15
-rel_tol        = 1d-10
-div_tol        = 1d5               ! Read for compatibility; PETSc growth limit is fixed at 1d8.
-solver_type    = 'mg'             ! CG with geometric multigrid V-cycles.
-regularization = 0d0              ! No penalty on the potential amplitudes.
-pole_constraint_weight = 1d0      ! Multiplier for MG/LSQR pole and gauge equations.
-coarse_interpolation_order = 4    ! Nested solvers only; MG uses bilinear corrections.
-velocity_interpolation_order = 4  ! Four-point A-to-C and C-to-A interpolation.
+rel_tol        = 1d-12        ! Normal-system tolerance, not the wind error.
+div_tol        = 1d8          ! PETSc growth threshold, not physical divergence.
+regularization = 0d0
 /
 
 ! Keep the filter count consistent with filterLenList even in this example.

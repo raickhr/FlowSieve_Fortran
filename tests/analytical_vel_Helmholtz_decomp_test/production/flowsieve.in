@@ -34,14 +34,15 @@ verbose      = .true.
 /
 
 &solver
-ncoarse_levels = 3               ! Global periodic hierarchy: 4 -> 2 -> 1.
-max_iterations = 20000           ! PETSc iteration limit per level.
+! Fit velocities at their original locations; do not interpolate winds.
+discretization = 'native_c'
+solver_type    = 'mg'         ! CG with geometric multigrid V-cycles.
+ncoarse_levels = 3            ! Includes the original grid (factor 1).
+max_iterations = 20000        ! Outer CG iteration limit.
 abs_tol        = 1d-15
-rel_tol        = 1d-11           ! Analytical verification; the ERA5 example uses 1d-10.
-div_tol        = 1d8
+rel_tol        = 1d-12        ! Normal-system tolerance, not the wind error.
+div_tol        = 1d8          ! PETSc growth threshold, not physical divergence.
 regularization = 0d0
-solver_type    = 'lsqr'          ! C-grid winds bypass A-grid interpolation.
-pole_constraint_weight = 1d0
 /
 
 &runtime

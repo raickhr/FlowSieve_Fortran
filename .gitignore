@@ -13,3 +13,10 @@ tests/**/plots/
 **/test.*
 **/*ipynb*
 
+
+# Local solver outputs and comparisons. Keep fixtures, scripts and namelists visible.
+build/*.log
+tests/**/flowsieve*.out
+tests/**/plots_*/
+tests/**/diagnostics.txt
+tests/**/OUTPUT/*.ncdump.txt

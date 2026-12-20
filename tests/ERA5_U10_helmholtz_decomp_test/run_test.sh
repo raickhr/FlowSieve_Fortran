@@ -90,15 +90,15 @@ export MKL_DYNAMIC=${MKL_DYNAMIC:-FALSE}
 export I_MPI_PIN=${I_MPI_PIN:-1}
 export I_MPI_PIN_DOMAIN=${I_MPI_PIN_DOMAIN:-core}
 
-mkdir -p "$TEST_DIR/OUTPUT"
+export PETSC_OPTIONS="${PETSC_OPTIONS:-} -ksp_converged_reason -ksp_error_if_not_converged"
 echo "MPI launcher: $MPIEXEC_PATH; ranks=$MPI_NPROCS OMP_NUM_THREADS=$OMP_NUM_THREADS OMP_PROC_BIND=$OMP_PROC_BIND"
-(cd "$TEST_DIR" && "$MPIEXEC_PATH" -n "$MPI_NPROCS" "$FLOWSEIVE_EXE" < flowsieve.in)
+(cd "$TEST_DIR" && "$MPIEXEC_PATH" -n "$MPI_NPROCS" "$FLOWSEIVE_EXE" < flowsieve.in) 2>&1 | tee "$TEST_DIR/flowsieve_mpi.out"
 
 echo "[3/3] Reactivating $CONDA_ENV and creating ERA5 diagnostics"
 activate_python_environment
 "$PYTHON" "$SCRIPT_DIR/plot_era5_helmholtz.py" \
     --input "$TEST_DIR/INPUT/ERA5_test.nc" \
     --output "$TEST_DIR/OUTPUT/ERA5_test_phi_psi_time001.nc" \
-    --plot-dir "$TEST_DIR/plots"
+    --plot-dir "$TEST_DIR/plots" | tee "$TEST_DIR/OUTPUT/diagnostics.txt"
 
 echo "ERA5 test artifacts: $TEST_DIR"

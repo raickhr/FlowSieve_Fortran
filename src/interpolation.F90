@@ -20,7 +20,8 @@ module interpolation
         integer, intent(in) :: order
         real(real_kind) :: faces(size(values)-merge(0,1,periodic))
         logical :: valid(size(values))
-        integer :: i, ip, im, ipp, n
+        integer :: i, ip, im, ipp, n, il, ir
+        real(real_kind) :: a, b, c, d
 
         n = size(values)
         valid = wet .and. ieee_is_finite(values)
@@ -28,12 +29,30 @@ module interpolation
             ip = mod(i,n)+1
             if (valid(i) .and. valid(ip)) then
                 faces(i) = 0.5_real_kind*(values(i)+values(ip))
-                if (order /= 4 .or. n < 4) cycle
+                if (order < 4 .or. n < 4) cycle
                 if (.not. periodic .and. (i == 1 .or. ip == n)) cycle
                 im = modulo(i-2,n)+1
                 ipp = mod(ip,n)+1
-                if (valid(im) .and. valid(ipp)) &
-                    faces(i) = (9*(values(i)+values(ip))-values(im)-values(ipp))/16
+                ! Centered Lagrange pairs; degrade by two orders at a time
+                ! near endpoints or an unavailable (unfilled) sample.
+                if (.not. (valid(im) .and. valid(ipp))) cycle
+                a = values(i)+values(ip)
+                b = values(im)+values(ipp)
+                faces(i) = (9*a-b)/16
+                if (order < 6 .or. n < 6) cycle
+                if (.not. periodic .and. (i < 3 .or. i > n-3)) cycle
+                il = modulo(i-3,n)+1
+                ir = mod(i+2,n)+1
+                if (.not. (valid(il) .and. valid(ir))) cycle
+                c = values(il)+values(ir)
+                faces(i) = (150*a-25*b+3*c)/256
+                if (order < 8 .or. n < 8) cycle
+                if (.not. periodic .and. (i < 4 .or. i > n-4)) cycle
+                il = modulo(i-4,n)+1
+                ir = mod(i+3,n)+1
+                if (.not. (valid(il) .and. valid(ir))) cycle
+                d = values(il)+values(ir)
+                faces(i) = (1225*a-245*b+49*c-5*d)/2048
             else if (valid(i)) then
                 faces(i) = values(i)
             else if (valid(ip)) then

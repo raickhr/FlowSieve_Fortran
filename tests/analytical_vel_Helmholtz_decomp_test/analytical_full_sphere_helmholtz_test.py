@@ -17,10 +17,16 @@ it also checks reconstruction and the divergence/curl of each component.
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
 import numpy as np
 from netCDF4 import Dataset
+
+# These entry points also run by absolute path from isolated case directories.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from diagnostic_plots import derivative_maps, velocity_maps, native_maps
+from native_a_diagnostics import report_native
 
 
 EARTH_RADIUS = 6_370_000.0
@@ -354,7 +360,7 @@ def _relative_l2(actual: np.ndarray, expected: np.ndarray) -> float:
 
 def _read_cgrid_field(variable) -> np.ndarray:
     """Read a 2-D C-grid field from either 2-D or single-time 3-D NetCDF."""
-    values = np.asarray(variable[:])
+    values = np.ma.asarray(variable[:], dtype=float).filled(np.nan)
     dimensions = variable.dimensions
     if values.ndim == 3:
         if values.shape[-1] == 1:
@@ -368,373 +374,133 @@ def _read_cgrid_field(variable) -> np.ndarray:
     return values.T
 
 
-def verify_fixture(path: Path, tolerance: float) -> dict[str, float]:
-    """Verify the analytic C-grid field and any supplied decomposition fields."""
+def _stats(a):
+    """Unweighted norms for the analytical fixtures, not the area-weighted A-grid tests."""
+    if not np.isfinite(a).all():
+        raise ValueError("Nonfinite analytical field")
+    return float(np.sqrt(np.mean(a*a))), float(np.max(np.abs(a)))
+
+
+def _check_split(lon, lat, u, v, parts, layout, plot_dir, tolerance):
+    """Measure exactly the constrained velocity samples and plot their physical positions."""
+    standalone = layout == "standalone"
+    staggered = layout != "A"
+    prefix = "" if standalone else "production_"
+    x, y = np.rad2deg(lon), np.rad2deg(lat)
+    if staggered:
+        # Standalone lacks the periodic U seam. Only it omits outer V columns.
+        xu = (x[:-1]+x[1:])/2 if standalone else x + (x[1]-x[0])/2
+        yv = (y[:-1]+y[1:])/2
+        xv = x[1:-1] if standalone else x
+        u_index = np.s_[:, 1:-1]
+        v_index = np.s_[1:-1, :] if standalone else np.s_[:, :]
+        ux, uy, vx, vy = xu, y[1:-1], xv, yv
+        dx, dy, cx, cy = xv, y[1:-1], xu, yv
+    else:
+        ux = vx = dx = cx = x
+        uy = vy = dy = cy = y
+        u_index = v_index = np.s_[:, :]
+
+    def derivatives(a, b):
+        if staggered:
+            return _diagnostics(a, b, lon, lat)
+        # Optional cell-centered fixture: use spherical flux and circulation
+        # derivatives, including the cos(latitude) metric inside d/dlat.
+        cosine = np.cos(lat)
+        def zonal(f):
+            return (np.roll(f, -1, axis=0) - np.roll(f, 1, axis=0)) / (2*(lon[1]-lon[0]))
+        div = zonal(a) + np.gradient(b*cosine, lat, axis=1)
+        curl = zonal(b) - np.gradient(a*cosine, lat, axis=1)
+        return div/(EARTH_RADIUS*cosine), curl/(EARTH_RADIUS*cosine)
+
+    original_div, original_curl = derivatives(u, v)
+    metrics = {"peak_velocity_component_m_s": max(_stats(u)[1], _stats(v)[1])}
+    def record(name, field):
+        rms, peak = _stats(field)
+        metrics[prefix + name + "_l2"] = float(np.linalg.norm(field.ravel()))
+        metrics[prefix + name + "_rms"] = rms
+        metrics[prefix + name + "_max"] = peak
+        return rms
+
+    record("input_divergence", original_div)
+    record("input_curl", original_curl)
+    if parts is None:
+        if plot_dir:
+            raise ValueError("Decomposed fields are required for plots")
+        return metrics
+    du, dv, cu, cv = parts
+    div, rotational_curl = derivatives(du, dv)
+    potential_div, curl = derivatives(cu, cv)
+    div_rms = record("divFree_divergence", div)
+    curl_rms = record("curlFree_curl", curl)
+    record("divFree_curl", rotational_curl)
+    record("curlFree_divergence", potential_div)
+
+    u0, v0 = u[u_index], v[v_index]
+    ru, rv = (du+cu)[u_index], (dv+cv)[v_index]
+    original = np.concatenate((u0.ravel(), v0.ravel()))
+    reconstructed = np.concatenate((ru.ravel(), rv.ravel()))
+    relative = _relative_l2(reconstructed, original)
+    metrics[prefix + "reconstruction_relative_l2"] = relative
+    for name, actual, target in (("u", ru, u0), ("v", rv, v0), ("velocity", reconstructed, original)):
+        rms, peak = _stats(actual-target)
+        metrics[prefix + name + "_difference_rms_m_s"] = rms
+        metrics[prefix + name + "_difference_max_m_s"] = peak
+        metrics[prefix + name + "_reconstruction_relative_l2"] = _relative_l2(actual, target)
+    if standalone:
+        metrics["velocity_difference_l2"] = float(np.linalg.norm(reconstructed-original))
+        metrics["velocity_difference_relative_l2"] = relative
+        metrics["divFree_component_divergence_l2"] = metrics["divFree_divergence_l2"]
+        metrics["curlFree_component_curl_l2"] = metrics["curlFree_curl_l2"]
+
+    if plot_dir:
+        heading = f"Analytical · {layout} grid · {x.size} × {y.size}"
+        velocity_maps(plot_dir / f"{prefix}velocity_reconstruction.png", heading, [
+            (ux, uy, u0.T, ru.T, metrics[prefix + "u_difference_rms_m_s"]),
+            (vx, vy, v0.T, rv.T, metrics[prefix + "v_difference_rms_m_s"]),
+        ])
+        derivative_maps(plot_dir / f"{prefix}decomposed_field_diagnostics.png", heading, [
+            (dx, dy, original_div.T, div.T, div_rms),
+            (cx, cy, original_curl.T, curl.T, curl_rms),
+        ], independent=not staggered)
+    if not relative <= tolerance:
+        raise AssertionError(f"Reconstruction error {relative} exceeds {tolerance}")
+    return metrics
+
+
+def verify_fixture(path, tolerance, plot_dir=None):
+    """Read the standalone reference output or check an input-only fixture."""
     with Dataset(path) as ds:
-        lon = np.asarray(ds.variables["lon_rho"][:])
-        lat = np.asarray(ds.variables["lat_rho"][:])
-        u = _read_cgrid_field(ds.variables["u_eastward"])
-        v = _read_cgrid_field(ds.variables["v_northward"])
-        divergence, curl = _diagnostics(u, v, lon, lat)
-
-        result = {
-            "input_divergence_l2": float(np.linalg.norm(divergence.ravel())),
-            "input_curl_l2": float(np.linalg.norm(curl.ravel())),
-            "peak_velocity_component_m_s": float(max(
-                np.max(np.abs(u)), np.max(np.abs(v))
-            )),
-        }
-
-        output_names = {
-            "u_divFree": "u_divFree",
-            "u_curlFree": "u_curlFree",
-            "v_divFree": "v_divFree",
-            "v_curlFree": "v_curlFree",
-        }
-        if all(name in ds.variables for name in output_names.values()):
-            u_div_free = _read_cgrid_field(ds.variables[output_names["u_divFree"]])
-            u_curl_free = _read_cgrid_field(ds.variables[output_names["u_curlFree"]])
-            v_div_free = _read_cgrid_field(ds.variables[output_names["v_divFree"]])
-            v_curl_free = _read_cgrid_field(ds.variables[output_names["v_curlFree"]])
-
-            result["u_reconstruction_relative_l2"] = _relative_l2(
-                u_div_free[:, 1:-1] + u_curl_free[:, 1:-1], u[:, 1:-1]
-            )
-            result["v_reconstruction_relative_l2"] = _relative_l2(
-                v_div_free[1:-1, :] + v_curl_free[1:-1, :], v[1:-1, :]
-            )
-            result["reconstruction_relative_l2"] = (
-                result["u_reconstruction_relative_l2"]
-                + result["v_reconstruction_relative_l2"]
-            )
-
-            div_curl_free, curl_curl_free = _diagnostics(u_curl_free, v_curl_free, lon, lat)
-            div_div_free, curl_div_free = _diagnostics(u_div_free, v_div_free, lon, lat)
-            result["curlFree_divergence_l2"] = float(np.linalg.norm(div_curl_free.ravel()))
-            result["divFree_curl_l2"] = float(np.linalg.norm(curl_div_free.ravel()))
-            result["divFree_divergence_l2"] = float(np.linalg.norm(div_div_free.ravel()))
-            result["curlFree_curl_l2"] = float(np.linalg.norm(curl_curl_free.ravel()))
-
-            if result["reconstruction_relative_l2"] > tolerance:
-                raise AssertionError("C-grid reconstruction exceeds tolerance")
-
-        return result
+        lon, lat = (np.asarray(ds[name][:]) for name in ("lon_rho", "lat_rho"))
+        u, v = (_read_cgrid_field(ds[name]) for name in ("u_eastward", "v_northward"))
+        names = ("u_divFree", "v_divFree", "u_curlFree", "v_curlFree")
+        parts = None
+        if any(name in ds.variables for name in names):
+            parts = tuple(_read_cgrid_field(ds[name]) for name in names)
+    return _check_split(lon, lat, u, v, parts, "standalone", plot_dir, tolerance)
 
 
-def verify_production_fixture(input_path: Path, output_path: Path, plot_dir: Path | None,
-                              tolerance: float) -> dict[str, float]:
-    """Verify the unfiltered Helmholtz output written by FlowSieve Fortran."""
+def verify_production_fixture(input_path, output_path, plot_dir, tolerance):
+    """Convert NetCDF records to (longitude, latitude) before computing derivatives."""
     with Dataset(input_path) as ds:
-        lon = np.deg2rad(np.asarray(ds.variables["lon_rho"][:]))
-        lat = np.deg2rad(np.asarray(ds.variables["lat_rho"][:]))
+        lon, lat = (np.deg2rad(np.asarray(ds[k][:])) for k in ("lon_rho", "lat_rho"))
         if lon.ndim == 2:
             lon = lon[0, :]
         if lat.ndim == 2:
             lat = lat[:, 0]
-        is_cgrid = len(ds.variables["u_eastward"].dimensions) == 3 and "eta_u" in ds.variables["u_eastward"].dimensions
-        u = np.asarray(ds.variables["u_eastward"][:, :, 0]).T
-        v = np.asarray(ds.variables["v_northward"][:, :, 0]).T
+        u, v = (_read_cgrid_field(ds[name]) for name in ("u_eastward", "v_northward"))
+        layout = "C" if "eta_u" in ds["u_eastward"].dimensions else "A"
     with Dataset(output_path) as ds:
-        # FlowSieve writes output variables as (time, eta, xi); use the
-        # requested time record and transpose back to the internal (xi, eta)
-        # layout used by the diagnostics and plots.
-        u_div = np.asarray(ds.variables["divFree_u_eastward"][0, :, :]).T
-        u_curl = np.asarray(ds.variables["curlFree_u_eastward"][0, :, :]).T
-        v_div = np.asarray(ds.variables["divFree_v_northward"][0, :, :]).T
-        v_curl = np.asarray(ds.variables["curlFree_v_northward"][0, :, :]).T
-    u_reconstructed = u_div + u_curl
-    v_reconstructed = v_div + v_curl
-    # The standalone C-grid system intentionally solves only constrained
-    # interior faces.  Match that definition here; the outer u/v face rows
-    # have no corresponding LSQR equations and are not a reconstruction
-    # accuracy measure.
-    if is_cgrid:
-            # Global C-grid u rows exactly at the poles are not part of the
-            # tangent-plane solve; retain all longitudes but exclude only
-            # those two singular latitude rows from reconstruction metrics.
-            u_error = (u_reconstructed - u)[:, 1:-1]
-            v_error = v_reconstructed - v
-            u_reference = u[:, 1:-1]
-            v_reference = v
-    else:
-        u_error = u_reconstructed - u
-        v_error = v_reconstructed - v
-        u_reference = u
-        v_reference = v
-    difference = np.concatenate((u_error.ravel(), v_error.ravel()))
-    original = np.concatenate((u_reference.ravel(), v_reference.ravel()))
-    relative = float(np.linalg.norm(difference) / max(np.linalg.norm(original), 1.0e-30))
-    difference_rms = float(np.sqrt(np.mean(difference ** 2)))
-    difference_max = float(np.max(np.abs(difference)))
-    u_rms = float(np.sqrt(np.mean(u_error ** 2)))
-    v_rms = float(np.sqrt(np.mean(v_error ** 2)))
-    u_max = float(np.max(np.abs(u_error)))
-    v_max = float(np.max(np.abs(v_error)))
-    dlon = lon[1] - lon[0]
-    dlat = lat[1] - lat[0]
-    if is_cgrid:
-        # C-grid diagnostics are evaluated at rho-cell interiors for
-        # divergence and at psi corners for curl.
-        lat_rho = lat[1:-1]
-        lat_psi = 0.5 * (lat[:-1] + lat[1:])
-
-        def diagnostics(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-            # Use the same conservative edge-flux/circulation operator as
-            # the standalone verification path and operators.F90.
-            return _diagnostics(x, y, lon, lat)
-    else:
-        dx = EARTH_RADIUS * np.cos(lat)[None, :] * dlon
-
-        def diagnostics(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-            divergence = (np.roll(x, -1, axis=0) - np.roll(x, 1, axis=0)) / (2.0 * dx)
-            divergence += np.gradient(y, dlat, axis=1) / EARTH_RADIUS
-            curl = (np.roll(y, -1, axis=0) - np.roll(y, 1, axis=0)) / (2.0 * dx)
-            curl -= np.gradient(x * np.cos(lat)[None, :], dlat, axis=1) / (EARTH_RADIUS * np.cos(lat)[None, :])
-            return divergence, curl
-    div_original, curl_original = diagnostics(u, v)
-    div_div, _ = diagnostics(u_div, v_div)
-    _, curl_curl = diagnostics(u_curl, v_curl)
-    metrics = {
-        "production_reconstruction_relative_l2": relative,
-        "production_velocity_difference_rms_m_s": difference_rms,
-        "production_velocity_difference_max_m_s": difference_max,
-        "production_u_difference_rms_m_s": u_rms,
-        "production_u_difference_max_m_s": u_max,
-        "production_v_difference_rms_m_s": v_rms,
-        "production_v_difference_max_m_s": v_max,
-        "production_divFree_divergence_l2": float(np.linalg.norm(div_div.ravel())),
-        "production_curlFree_curl_l2": float(np.linalg.norm(curl_curl.ravel())),
-    }
-    if plot_dir is not None:
-        import cmocean
-        import matplotlib.pyplot as plt
-        from matplotlib.colors import TwoSlopeNorm
-
-        def symmetric_norm(field: np.ndarray) -> TwoSlopeNorm:
-            """Use the smaller signed peak for a symmetric, zero-centered scale.
-
-            The larger peak is intentionally clipped so that weak signed
-            structure remains visible on the same symmetric scale.
-            """
-            finite = field[np.isfinite(field)]
-            if finite.size == 0:
-                limit = np.finfo(float).eps
-            else:
-                positive_limit = max(float(np.max(finite)), 0.0)
-                negative_limit = max(float(-np.min(finite)), 0.0)
-                limit = min(positive_limit, negative_limit)
-                if limit <= np.finfo(float).eps:
-                    limit = max(positive_limit, negative_limit, np.finfo(float).eps)
-            return TwoSlopeNorm(vmin=-limit, vcenter=0.0, vmax=limit)
-
-        def rms_norm(rms: float) -> TwoSlopeNorm:
-            """Use plus/minus ten RMS as the colorbar limits for an error field."""
-            limit = max(10.0 * float(rms), np.finfo(float).eps)
-            return TwoSlopeNorm(vmin=-limit, vcenter=0.0, vmax=limit)
-
-        plot_dir.mkdir(parents=True, exist_ok=True)
-        if is_cgrid:
-            u_lon, u_lat = lon, lat
-            v_lon, v_lat = lon, lat[:-1]
-            div_lon, div_lat = lon, lat[1:-1]
-            curl_lon, curl_lat = lon, 0.5 * (lat[:-1] + lat[1:])
-        else:
-            u_lon = v_lon = lon
-            u_lat = v_lat = lat
-            div_lon = curl_lon = lon
-            div_lat = curl_lat = lat
-        figure, axes = plt.subplots(2, 3, figsize=(18, 10), constrained_layout=True)
-        for row, values, component, xcoord, ycoord, rms, maximum in ((axes[0], (u, u_reconstructed, u_reconstructed-u), "u", u_lon, u_lat, u_rms, u_max),
-                                                                      (axes[1], (v, v_reconstructed, v_reconstructed-v), "v", v_lon, v_lat, v_rms, v_max)):
-            titles = (f"Original {component}", f"Reconstructed {component}",
-                      f"Difference {component}\nRMS={rms:.3e}, max={maximum:.3e} m/s")
-            component_norm = symmetric_norm(values[0])
-            for panel_index, (axis, field, title) in enumerate(zip(row, values, titles)):
-                # Use the original component's scale for both original and
-                # reconstructed panels; differences retain their RMS scale.
-                norm = rms_norm(rms) if panel_index == 2 else component_norm
-                image = axis.pcolormesh(np.rad2deg(xcoord), np.rad2deg(ycoord), field.T, shading="auto", cmap=cmocean.cm.balance, norm=norm)
-                figure.colorbar(image, ax=axis, extend="both")
-                axis.set_title(title)
-                axis.set_xlabel("longitude (degrees)")
-                axis.set_ylabel("latitude (degrees)")
-        figure.savefig(plot_dir / "production_velocity_reconstruction.png", dpi=150)
-        plt.close(figure)
-        figure, axes = plt.subplots(2, 2, figsize=(12, 10), constrained_layout=True)
-        diagnostic_panels = (
-            (axes[0], (div_original, div_div),
-             ("Original divergence", "divFree divergence"), div_lon, div_lat),
-            (axes[1], (curl_original, curl_curl),
-             ("Original curl", "curlFree curl"), curl_lon, curl_lat),
-        )
-        for row, fields, titles, xcoord, ycoord in diagnostic_panels:
-            for axis, field, title in zip(row, fields, titles):
-                norm = symmetric_norm(field)
-                image = axis.pcolormesh(np.rad2deg(xcoord), np.rad2deg(ycoord), field.T, shading="auto", cmap=cmocean.cm.balance, norm=norm)
-                figure.colorbar(image, ax=axis, extend="both")
-                axis.set_title(title)
-                axis.set_xlabel("longitude (degrees)")
-                axis.set_ylabel("latitude (degrees)")
-        figure.savefig(plot_dir / "production_decomposed_diagnostics.png", dpi=150)
-        plt.close(figure)
-    if relative > tolerance:
-        raise AssertionError(f"production reconstruction exceeds tolerance: {relative}")
-    return metrics
-
-
-def _rho_speed(u: np.ndarray, v: np.ndarray) -> np.ndarray:
-    """Interpolate staggered velocity components to interior rho cells."""
-    u_rho = 0.5 * (u[:-1, 1:-1] + u[1:, 1:-1])
-    v_rho = 0.5 * (v[1:-1, :-1] + v[1:-1, 1:])
-    return np.hypot(u_rho, v_rho)
-
-
-def plot_summary(path: Path, plot_dir: Path) -> dict[str, float]:
-    """Write the requested velocity and decomposed-field summary figures."""
-    import cmocean
-    import matplotlib.pyplot as plt
-    from matplotlib.colors import TwoSlopeNorm
-
-    plot_dir.mkdir(parents=True, exist_ok=True)
-    with Dataset(path) as ds:
-        lon = np.asarray(ds.variables["lon_rho"][:])
-        lat = np.asarray(ds.variables["lat_rho"][:])
-        if lon.ndim == 2:
-            lon = lon[:, 0]
-        if lat.ndim == 2:
-            lat = lat[0, :]
-        u = _read_cgrid_field(ds.variables["u_eastward"])
-        v = _read_cgrid_field(ds.variables["v_northward"])
-        u_div_free = _read_cgrid_field(ds.variables["u_divFree"])
-        u_curl_free = _read_cgrid_field(ds.variables["u_curlFree"])
-        v_div_free = _read_cgrid_field(ds.variables["v_divFree"])
-        v_curl_free = _read_cgrid_field(ds.variables["v_curlFree"])
-
-    u_reconstructed = u_div_free + u_curl_free
-    v_reconstructed = v_div_free + v_curl_free
-    u_difference = u_reconstructed - u
-    v_difference = v_reconstructed - v
-    u_difference_interior = u_difference[:, 1:-1]
-    v_difference_interior = v_difference[1:-1, :]
-    difference_l2 = float(np.sqrt(
-        np.sum(u_difference_interior**2) + np.sum(v_difference_interior**2)
-    ))
-    original_l2 = float(np.sqrt(
-        np.sum(u[:, 1:-1]**2) + np.sum(v[1:-1, :]**2)
-    ))
-    difference_relative_l2 = difference_l2 / max(original_l2, 1.0e-30)
-    difference_rms = float(np.sqrt(np.mean(np.concatenate((
-        u_difference_interior.ravel(), v_difference_interior.ravel()
-    )) ** 2)))
-    difference_max = float(max(
-        np.max(np.abs(u_difference_interior)),
-        np.max(np.abs(v_difference_interior)),
-    ))
-
-    u_l2 = float(np.linalg.norm(u_difference_interior.ravel()))
-    u_relative_l2 = u_l2 / max(float(np.linalg.norm(u[:, 1:-1].ravel())), 1.0e-30)
-    u_max = float(np.max(np.abs(u_difference_interior)))
-    u_rms = float(np.sqrt(np.mean(u_difference_interior ** 2)))
-    v_l2 = float(np.linalg.norm(v_difference_interior.ravel()))
-    v_relative_l2 = v_l2 / max(float(np.linalg.norm(v[1:-1, :].ravel())), 1.0e-30)
-    v_max = float(np.max(np.abs(v_difference_interior)))
-    v_rms = float(np.sqrt(np.mean(v_difference_interior ** 2)))
-
-    def symmetric_norm(field: np.ndarray) -> TwoSlopeNorm:
-        """Use the lower signed peak for a symmetric diagnostic scale."""
-        finite = field[np.isfinite(field)]
-        if finite.size == 0:
-            limit = np.finfo(float).eps
-        else:
-            positive_limit = max(float(np.max(finite)), 0.0)
-            negative_limit = max(float(-np.min(finite)), 0.0)
-            limit = min(positive_limit, negative_limit)
-            if limit <= np.finfo(float).eps:
-                limit = max(positive_limit, negative_limit, np.finfo(float).eps)
-        return TwoSlopeNorm(vmin=-limit, vcenter=0.0, vmax=limit)
-
-    def rms_norm(rms: float) -> TwoSlopeNorm:
-        """Use plus/minus ten RMS as the colorbar limits for an error field."""
-        limit = max(10.0 * float(rms), np.finfo(float).eps)
-        return TwoSlopeNorm(vmin=-limit, vcenter=0.0, vmax=limit)
-
-    # The standalone solve does not constrain u on the two polar boundary
-    # rows or v on the two longitudinal boundary columns.  Exclude those
-    # unconstrained values from the velocity plots so they cannot dominate
-    # the color scale or be mistaken for physical reconstruction values.
-    u_lon, u_lat = 0.5 * (lon[:-1] + lon[1:]), lat[1:-1]
-    v_lon, v_lat = lon[1:-1], 0.5 * (lat[:-1] + lat[1:])
-    figure, axes = plt.subplots(2, 3, figsize=(18, 10), constrained_layout=True)
-    panels = (
-        (axes[0], (u, u_reconstructed, u_difference), "u", u_lon, u_lat, u_l2, u_relative_l2, u_rms, u_max),
-        (axes[1], (v, v_reconstructed, v_difference), "v", v_lon, v_lat, v_l2, v_relative_l2, v_rms, v_max),
-    )
-    for row, values, component, x, y, l2, relative_l2, rms, maximum in panels:
-        titles = (
-            f"Original {component}",
-            f"Reconstructed {component}",
-            f"{component} difference\nRMS={rms:.3e}, max={maximum:.3e} m/s",
-        )
-        component_norm = symmetric_norm(values[0])
-        for panel_index, (axis, field, title) in enumerate(zip(row, values, titles)):
-            # Keep reconstructed u/v directly comparable with their original
-            # component by reusing the original field's color limits.
-            norm = rms_norm(rms) if panel_index == 2 else component_norm
-            image = axis.pcolormesh(
-                np.rad2deg(x), np.rad2deg(y),
-                field[:, 1:-1].T if component == "u" else field[1:-1, :].T,
-                shading="auto", cmap=cmocean.cm.balance, norm=norm,
-            )
-            figure.colorbar(
-                image, ax=axis, label=f"{component} (m s$^{{-1}}$)",
-                extend="both",
-            )
-            axis.set_title(title)
-            axis.set_xlabel("longitude (degrees)")
-            axis.set_ylabel("latitude (degrees)")
-    figure.savefig(plot_dir / "velocity_reconstruction.png", dpi=150)
-    plt.close(figure)
-
-    div_original, curl_original = _diagnostics(u, v, lon, lat)
-    div_div_free, _ = _diagnostics(u_div_free, v_div_free, lon, lat)
-    _, curl_curl_free = _diagnostics(u_curl_free, v_curl_free, lon, lat)
-    divergence_l2 = float(np.linalg.norm(div_div_free.ravel()))
-    curl_l2 = float(np.linalg.norm(curl_curl_free.ravel()))
-
-    div_lon, div_lat = lon[1:-1], lat[1:-1]
-    curl_lon, curl_lat = 0.5 * (lon[:-1] + lon[1:]), 0.5 * (lat[:-1] + lat[1:])
-    figure, axes = plt.subplots(2, 2, figsize=(12, 10), constrained_layout=True)
-    diagnostic_panels = (
-        (axes[0], (div_original, div_div_free),
-         ("Original divergence", "divFree divergence"), div_lon, div_lat),
-        (axes[1], (curl_original, curl_curl_free),
-         ("Original curl", "curlFree curl"), curl_lon, curl_lat),
-    )
-    for row, fields, titles, xcoord, ycoord in diagnostic_panels:
-        for axis, field, title in zip(row, fields, titles):
-            image = axis.pcolormesh(
-                np.rad2deg(xcoord), np.rad2deg(ycoord), field.T,
-                shading="auto", cmap=cmocean.cm.balance, norm=symmetric_norm(field)
-            )
-            figure.colorbar(image, ax=axis, label="diagnostic (s$^{-1}$)", extend="both")
-            axis.set_xlabel("longitude (degrees)")
-            axis.set_ylabel("latitude (degrees)")
-            axis.set_title(title)
-    figure.savefig(plot_dir / "decomposed_field_diagnostics.png", dpi=150)
-    plt.close(figure)
-
-    return {
-        "velocity_difference_l2": difference_l2,
-        "velocity_difference_relative_l2": difference_relative_l2,
-        "velocity_difference_rms_m_s": difference_rms,
-        "velocity_difference_max_m_s": difference_max,
-        "u_difference_rms_m_s": u_rms,
-        "u_difference_max_m_s": u_max,
-        "v_difference_rms_m_s": v_rms,
-        "v_difference_max_m_s": v_max,
-        "divFree_component_divergence_l2": divergence_l2,
-        "curlFree_component_curl_l2": curl_l2,
-    }
+        parts = tuple(_read_cgrid_field(ds[part + "_" + component])
+                      for part in ("divFree", "curlFree")
+                      for component in ("u_eastward", "v_northward"))
+        native = getattr(ds, "discretization", "") == "native_a"
+    if native:
+        matched = report_native(*(a.T for a in parts), lat, lon[1]-lon[0], EARTH_RADIUS, True)
+        if plot_dir:
+            native_maps(plot_dir / "production_native_diagnostics.png", "Analytical",
+                        np.rad2deg(lon), np.rad2deg(lat), matched)
+    return _check_split(lon, lat, u, v, parts, layout, plot_dir, tolerance)
 
 
 def main() -> None:
@@ -759,14 +525,9 @@ def main() -> None:
         generate_production_fixture(args.production_input, args.nx, args.ny, args.m, args.n, args.grid_type)
         print(f"generated {args.production_input}")
     if args.verify:
-        metrics = verify_fixture(args.verify, args.tolerance)
+        metrics = verify_fixture(args.verify, args.tolerance, args.plot_dir)
         for name, value in metrics.items():
             print(f"{name}={value:.6e}")
-        if args.plot_dir:
-            plot_metrics = plot_summary(args.verify, args.plot_dir)
-            for name, value in plot_metrics.items():
-                print(f"{name}={value:.6e}")
-            print(f"plots written to {args.plot_dir}")
     if args.production_output:
         if not args.production_input:
             parser.error("--production-input is required with --production-output")

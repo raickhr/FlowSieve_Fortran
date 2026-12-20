@@ -9,6 +9,22 @@ program helmholtz_interpolation
     logical :: wet(4,5)
     integer :: i, j
 
+    block
+        real(rk) :: samples(8), edges(7)
+        logical :: valid(8)
+        integer :: order
+        valid = .true.
+        do order=6,8,2
+            samples = [(real(i,rk)**(order-1),i=1,8)]
+            edges = midpoints(samples,valid,order,.false.)
+            if (abs(edges(4)-4.5_rk**(order-1)) > tol) error stop 'high-order midpoint'
+            if (edges(1)/=(samples(1)+samples(2))/2) error stop 'open edge fallback'
+        end do
+        valid(1)=.false.
+        edges=midpoints(samples,valid,8,.false.)
+        if (any(edges/=midpoints(samples,valid,6,.false.))) error stop 'eighth-order dry fallback'
+    end block
+
     q = [0,1,8,27]
     wet = .true.
     faces(:3) = midpoints(q,wet(:,1),4,.false.)

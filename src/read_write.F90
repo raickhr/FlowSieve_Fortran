@@ -1131,6 +1131,8 @@ module read_write
             
         end do
 
+        ncerr = nf90_put_att(file_id, nf90_global, 'discretization', trim(config%discretization))
+        if (ncerr /= nf90_noerr) call handle_err(ncerr, 'writing Helmholtz discretization')
         call finish_output_definition(file_id, xdim_id, ydim_id, varids, latitude_reversed, dry)
 
         ! Put time, lengthscale and z co-ordinates value

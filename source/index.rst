@@ -6,8 +6,11 @@ velocities into curl-free and divergence-free parts, and can filter scalars
 and velocity potentials on a sphere.
 
 The production executable uses MPI and PETSc. The default solver is
-conjugate gradient with geometric multigrid (CG + GMG). The analytical
-example explicitly selects LSQR and generates its own input.
+conjugate gradient with geometric multigrid (CG + GMG). The production
+examples fit velocities on their original grids without regularization.
+ERA5 and ROMS use native A-grid derivatives; the analytical example
+generates staggered C-grid winds. All three request a relative solver
+tolerance of 1e-12. The independent standalone reference uses CG/GAMG.
 
 Quick start on Kumo (WHOI)
 --------------------------

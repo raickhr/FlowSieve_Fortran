@@ -323,19 +323,36 @@ module multiGridHelmHoltz
                         wrk_phi = 0
                         wrk_psi = 0
                     else
-                        call prolong_potentials(multiGrid(i-1)%lon(:,1), multiGrid(i-1)%lat(1,:), &
-                                                crs_phi, crs_psi, multiGrid(i-1)%active, &
-                                                multiGrid(i)%lon(:,1), multiGrid(i)%lat(1,:), wrk_phi, wrk_psi, &
-                                                config%coarse_interpolation_order, config%domain_type == 'global')
-                        ! The regional matrix has no columns in use at dry
-                        ! centers or coastal corners. LSQR cannot correct a
-                        ! nonzero seed there, so enforce the zero extension.
-                        if (config%domain_type == 'regional') then
-                            associate(wet => multiGrid(i)%active, mx => multiGrid(i)%nx, my => multiGrid(i)%ny)
-                                where (.not. wet) wrk_phi = 0
-                                where (.not. (wet(:mx-1,:my-1) .and. wet(2:,:my-1) .and. &
-                                              wet(:mx-1,2:) .and. wet(2:,2:))) wrk_psi(:mx-1,:my-1) = 0
-                            end associate
+                        if (config%discretization == 'native_a') then
+                            block
+                                integer :: cy,fy
+                                logical :: globe
+                                globe=config%domain_type=='global'
+                                cy=size(crs_psi,2)-merge(1,0,globe)
+                                fy=size(wrk_psi,2)-merge(1,0,globe)
+                                associate(c=>multiGrid(i-1),f=>multiGrid(i))
+                                    call prolong_latlon(c%lon(:,1),c%lat(1,:),crs_phi,c%active,f%lon(:,1), &
+                                        f%lat(1,:),wrk_phi,config%coarse_interpolation_order,globe)
+                                    wrk_psi=0
+                                    call prolong_latlon(c%lon(:,1),c%lat(1,:cy),crs_psi(:,:cy),c%active(:,:cy), &
+                                        f%lon(:,1),f%lat(1,:fy),wrk_psi(:,:fy),config%coarse_interpolation_order,globe)
+                                end associate
+                            end block
+                        else
+                            call prolong_potentials(multiGrid(i-1)%lon(:,1), multiGrid(i-1)%lat(1,:), &
+                                                    crs_phi, crs_psi, multiGrid(i-1)%active, &
+                                                    multiGrid(i)%lon(:,1), multiGrid(i)%lat(1,:), wrk_phi, wrk_psi, &
+                                                    config%coarse_interpolation_order, config%domain_type == 'global')
+                            ! The regional matrix has no columns in use at dry
+                            ! centers or coastal corners. LSQR cannot correct a
+                            ! nonzero seed there, so enforce the zero extension.
+                            if (config%domain_type == 'regional') then
+                                associate(wet => multiGrid(i)%active, mx => multiGrid(i)%nx, my => multiGrid(i)%ny)
+                                    where (.not. wet) wrk_phi = 0
+                                    where (.not. (wet(:mx-1,:my-1) .and. wet(2:,:my-1) .and. &
+                                                  wet(:mx-1,2:) .and. wet(2:,2:))) wrk_psi(:mx-1,:my-1) = 0
+                                end associate
+                            endif
                         endif
                         deallocate(crs_phi, crs_psi)
                     endif

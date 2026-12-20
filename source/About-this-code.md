@@ -37,12 +37,12 @@ short-scale error. The solver restricts the remaining residual with
 `Pᵀ`, computes a correction on the next coarser operator `Pᵀ H P`,
 adds the interpolated correction and smooths again. Here `H` is the
 current normal operator and `P` uses separate bilinear stencils for
-center and corner potentials. The coarsest solve applies one GAMG cycle;
+the two potential grids. Native A uses collocated coordinates for both. The coarsest solve applies one GAMG cycle;
 its 0.02 graph threshold excludes weak links from aggregation only.
 The hierarchy is reused across velocity pairs and depths.
 
-On a regional grid without regularization, both CG solvers fix one reference φ
-per connected active patch and pins unused unknowns to zero. Compare
+On a regional interpolated C grid without regularization, both CG solvers fix one reference φ
+per connected active patch and pin unused unknowns to zero. Compare
 velocities or remove the constant offset per patch before comparing φ.
 With positive regularization the diagonal shift already fixes those modes.
 Verbose output reports the explicitly recomputed relative normal residual,
@@ -56,10 +56,10 @@ the configured factors, normally `4, 2, 1`:
 1. **Restrict winds.** Rank zero forms area-weighted blocks directly from
    the original field at each factor. For pole-inclusive A grids with an
    integral number of coarse latitude intervals, the poles stay on the poles.
-2. **Build the right-hand side.** Use native C-grid face values or transfer
+2. **Build the right-hand side.** Use native A or C values directly, or transfer
    A-grid winds to faces. Only global longitude wraps. Order 2 averages
-   neighbors. Order 4 uses `(-1, 9, 9, -1)/16` on four equally spaced
-   samples, falling back to local values at edges or invalid samples.
+   neighbors. Orders 4, 6 and 8 use centered Lagrange polynomials. At
+   an edge or missing sample, reduce the order by two until the stencil fits.
 3. **Initialize.** Start from zero at the coarsest level. At finer levels,
    interpolate the preceding solution, using the actual center and corner
    coordinates. Order 2 is linear along each axis; order 4 uses four-point
@@ -70,7 +70,8 @@ the configured factors, normally `4, 2, 1`:
    same geographic patch. Ranks exchange information at each iteration.
    Matrices and solver objects are reused for subsequent winds and depths.
 5. **Gather and reconstruct.** Gather the potentials to rank zero. Only
-   factor 1 is copied to the output grid. Compute face velocities using
+   factor 1 is copied to the output grid. For native A evaluate the same
+   collocated derivatives. Otherwise compute face velocities using
    the same spherical metrics as the matrix, then transfer them back to
    centers for A-grid output.
 
@@ -78,6 +79,37 @@ More ranks can change the cost of an iteration, but do not guarantee fewer
 iterations. The reported starting ratio `||A x_initial - b||₂ / ||b||₂`
 measures the fit before solving. Compare the [physical diagnostics](Running.md)
 separately.
+
+## Native A-grid equations
+
+Set `discretization='native_a'` to fit both components where they are sampled.
+No velocity interpolation or post-solve residual reassignment is used on
+interior points. On a regular longitude–latitude mesh with physical
+spacings Δx = R cos(latitude) Δlongitude and Δy = R Δlatitude, the components are:
+
+- Potential: (−D⁺x φ / Δx, −D⁺y φ / Δy).
+- Rotational: (D⁻y ψ / Δy, −D⁻x ψ / Δx).
+
+D⁺ uses weights (−2, −3, 6, −1)/6 at offsets −1 through 2. D⁻ is its
+negative reflection. This third-order pair responds to alternating samples
+that a centered first derivative misses. At open stencil ends it reduces
+to a first difference. The compatible divergence uses D⁻ on (Δy u, Δx v);
+the compatible curl uses D⁺ on (Δy v, −Δx u). Sum the respective differences
+and divide by Δx Δy. Mixed differences commute on complete interior stencils.
+This cancellation is a consistency check, not a claim that either recovered
+component is the unique physical wind.
+
+Global longitude wraps. The existing φ pole constraints and two reference
+equations remain. The southernmost v equation uses a half-cell cap width;
+ψ has no northern pole row. Output retains the input convention for u at
+both poles and v at the north pole; neither pole enters reconstruction norms.
+
+For the experimental regional variant the rectangular domain must be fully
+active. Fill land before the solve; the output mask is still applied. Both
+potentials use the entire grid, with zero exterior φ on east/north and
+zero exterior ψ on west/south. These mixed boundary conditions select a
+particular split and are **not** a no-normal-flow condition at the coast.
+Use the interpolated C option for the previous regional boundary convention.
 
 ## Global C-grid equations
 
@@ -133,13 +165,12 @@ Both CG paths use an unpreconditioned residual norm and a GAMG aggregation
 threshold of 0.02. For geometric MG that threshold applies only to the
 coarsest solve.
 
-## Regional A-grid equations
+## Regional A-grid equations with interpolated C faces
 
-The ROMS test uses CG with geometric multigrid on a nonperiodic patch. There are no pole or seam
-equations. With `do_land_fill=.true.`, every RHO point participates: first
+This is the alternative `interpolated_c` layout, not the native ROMS
+example. There are no pole or seam equations. With `do_land_fill=.true.`, every RHO point participates: first
 extend the input, then restrict and interpolate, solve on the full rectangle
-and interpolate back to centers. Land values count even in the outer two
-positions of the fourth-order stencil. Only the rectangle's exterior has
+and interpolate back to centers. Land values count throughout the selected stencil. Only the rectangle's exterior has
 zero streamfunction. Zero input velocity on land does **not** constrain
 the two decomposed components individually to be zero there.
 

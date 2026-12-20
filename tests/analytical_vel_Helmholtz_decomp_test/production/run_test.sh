@@ -16,7 +16,9 @@ FLOWSEIVE_EXE=${FLOWSEIVE_EXE:-$ROOT_DIR/build/FlowSieve_Fortran/FlowSieve_Fortr
 CONDA_ENV=${CONDA_ENV:-mpiNetCDF}
 CONDA_INIT_SCRIPT=${CONDA_INIT_SCRIPT:-$HOME/runConda.sh}
 CONDA_DEACTIVATE_COUNT=${CONDA_DEACTIVATE_COUNT:-2}
-PETSC_OPTIONS=${PETSC_OPTIONS:-''}
+export PETSC_OPTIONS="${PETSC_OPTIONS:-} -ksp_converged_reason -ksp_error_if_not_converged"
+export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1} OMP_PROC_BIND=${OMP_PROC_BIND:-close}
+export MKL_NUM_THREADS=${MKL_NUM_THREADS:-1} MKL_DYNAMIC=FALSE
 NX=${NX:-256}
 NY=${NY:-128}
 M=${M:-3}
@@ -89,7 +91,6 @@ if [[ -z "$MPIEXEC_PATH" || ! -x "$MPIEXEC_PATH" ]]; then
 fi
 (cd "$TEST_DIR" && \
     "$MPIEXEC_PATH" -n "$MPI_NPROCS" "$FLOWSEIVE_EXE" \
-    $PETSC_OPTIONS \
     < flowsieve.in) 2>&1 | tee "$MPI_OUTPUT"
 
 echo "MPI output log: $MPI_OUTPUT"
@@ -101,6 +102,6 @@ echo "[4/4] Verifying decomposition and writing plots"
 "$PYTHON" "$PYTHON_SCRIPT" \
     --production-input "$TEST_DIR/input/input.nc" \
     --production-output "$TEST_DIR/output/input_phi_psi_time001.nc" \
-    --plot-dir "$TEST_DIR/plots" --tolerance 1.0e-6
+    --plot-dir "$TEST_DIR/plots" --tolerance 1.0e-6 | tee "$TEST_DIR/output/diagnostics.txt"
 
 echo "Test artifacts: $TEST_DIR"
