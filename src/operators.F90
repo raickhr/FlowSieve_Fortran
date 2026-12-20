@@ -478,11 +478,11 @@ module operators
         torVvel = -gradX_psi
     end subroutine
 
-    subroutine getPolTorVelFD(psi, phi, centerDX, centerDy, lat, targetU, targetV, polUvel, torUvel, polVvel, torVvel, mask)
+    subroutine getPolTorVelFD(psi, phi, centerDX, centerDy, lat, targetU, targetV, polUvel, torUvel, polVvel, torVvel, active)
         ! Reconstruct curl-free and divergence-free velocities on faces, returning them to centers for A-grid output.
         use interpolation, only: midpoints
         real(real_kind), intent(in) :: psi(:,:), phi(:,:), centerDX(:,:), centerDy(:,:), lat(:,:), targetU(:,:), targetV(:,:)
-        real(real_kind), intent(in) :: mask(:,:)
+        logical, intent(in) :: active(:,:)
         real(real_kind), intent(out) :: polUvel(:,:), torUvel(:,:), polVvel(:,:), torVvel(:,:)
         real(real_kind), allocatable :: cpol_u(:,:), ctor_u(:,:), cpol_v(:,:), ctor_v(:,:)
         logical, allocatable :: wet_face(:)
@@ -503,19 +503,23 @@ module operators
         allocate(cpol_u(nu,ny), ctor_u(nu,ny), cpol_v(nx,ny-1), ctor_v(nx,ny-1))
         cpol_u = 0
         ctor_u = 0
+        cpol_v = 0
         ctor_v = 0
-        do j = 2, ny-1
+        do j = merge(2,1,periodic), merge(ny-1,ny,periodic)
             do i = 1, nu
                 ip = mod(i,nx)+1
                 if (periodic) then
                     dx_face = radius*cos(lat(i,j))*dlon
                     dy_face = radius*dlat
                 else
-                    dx_face = 0.5_real_kind*(centerDX(i,j)+centerDX(ip,j))
-                    dy_face = 0.5_real_kind*(centerDy(i,j-1)+centerDy(i,j))
+                    if (.not. active(i,j) .or. .not. active(ip,j)) cycle
+                    dx_face = centerDX(i,j)
+                    dy_face = centerDy(i,j)
                 endif
                 cpol_u(i,j) = -(phi(ip,j)-phi(i,j))/dx_face
-                ctor_u(i,j) = (psi(i,j)-psi(i,j-1))/dy_face
+                ! Outside the regional patch psi is zero, not periodic.
+                ctor_u(i,j) = psi(i,j)/dy_face
+                if (j > 1) ctor_u(i,j) = (psi(i,j)-psi(i,j-1))/dy_face
             end do
         end do
         do j = 1, ny-1
@@ -524,11 +528,15 @@ module operators
                     dx_face = radius*cos(0.5_real_kind*(lat(i,j)+lat(i,j+1)))*dlon
                     dy_face = radius*dlat
                 else
+                    if (.not. active(i,j) .or. .not. active(i,j+1)) cycle
                     dx_face = 0.5_real_kind*(centerDX(i,j)+centerDX(i,j+1))
                     dy_face = 0.5_real_kind*(centerDy(i,j)+centerDy(i,j+1))
                 endif
                 cpol_v(i,j) = -(phi(i,j+1)-phi(i,j))/dy_face
-                if (.not. periodic .and. (i == 1 .or. i == nx)) cycle
+                if (.not. periodic .and. i == 1) then
+                    ctor_v(i,j) = -psi(i,j)/dx_face
+                    cycle
+                endif
                 im = modulo(i-2,nx)+1
                 ctor_v(i,j) = -(psi(i,j)-psi(im,j))/dx_face
             end do
@@ -548,10 +556,10 @@ module operators
 
         ! The midpoint between east faces i and i+1 is center i+1.
         allocate(wet_face(max(nu,ny-1)))
-        do j = 2, ny-1
-            wet_face(:nx-1) = mask(:nx-1,j) > 0 .and. mask(2:,j) > 0
+        do j = merge(2,1,periodic), merge(ny-1,ny,periodic)
+            wet_face(:nx-1) = active(:nx-1,j) .and. active(2:,j)
             if (periodic) then
-                wet_face(nx) = mask(nx,j) > 0 .and. mask(1,j) > 0
+                wet_face(nx) = active(nx,j) .and. active(1,j)
                 polUvel(:,j) = cshift(midpoints(cpol_u(:,j),wet_face(:nu),order,.true.),-1)
                 torUvel(:,j) = cshift(midpoints(ctor_u(:,j),wet_face(:nu),order,.true.),-1)
             else
@@ -562,7 +570,7 @@ module operators
             endif
         end do
         do i = 1, nx
-            wet_face(:ny-1) = mask(i,:ny-1) > 0 .and. mask(i,2:) > 0
+            wet_face(:ny-1) = active(i,:ny-1) .and. active(i,2:)
             polVvel(i,2:ny-1) = midpoints(cpol_v(i,:),wet_face(:ny-1),order,.false.)
             torVvel(i,2:ny-1) = midpoints(ctor_v(i,:),wet_face(:ny-1),order,.false.)
         end do
@@ -575,6 +583,12 @@ module operators
             polVvel(:,[1,ny]) = cpol_v(:,[1,ny-1])
             torVvel(:,[1,ny]) = ctor_v(:,[1,ny-1])
         endif
+        where (.not. active)
+            polUvel = 0
+            polVvel = 0
+            torUvel = 0
+            torVvel = 0
+        end where
     end subroutine getPolTorVelFD
 
 

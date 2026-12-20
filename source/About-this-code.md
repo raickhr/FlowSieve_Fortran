@@ -24,7 +24,7 @@ Initialize PETSc and MPI
 The two stages called “coarse” serve different purposes. A **solver level**
 reduces the number of unknowns to get a starting guess. A **filter length**
 specifies a physical averaging scale in kilometres. The decomposition-only
-examples use three solver levels and no spatial filtering.
+global examples use three solver levels, while ROMS uses its native grid only.
 
 ## One Helmholtz solve
 
@@ -101,10 +101,26 @@ are reconstructed normally.
   normalization. GAMG's internal levels are distinct from the configured
   grid factors.
 
-Both solvers operate on the same potential locations. The global
-constraints and regular-grid metrics are not a validated regional
-coastline formulation. See the [namelist reference](Configuration.md)
-for supported inputs and limitations.
+Both global solvers operate on the same potential locations.
+
+## Regional A-grid equations
+
+The ROMS test uses LSQR on a nonperiodic patch. There are no pole or seam
+equations. With `do_land_fill=.true.`, every RHO point participates: first
+extend the input, then restrict and interpolate, solve on the full rectangle
+and interpolate back to centers. Land values count even in the outer two
+positions of the fourth-order stencil. Only the rectangle's exterior has
+zero streamfunction. Zero input velocity on land does **not** constrain
+the two decomposed components individually to be zero there.
+
+With `do_land_fill=.false.`, only faces joining two wet centers participate.
+Corners touching land have zero streamfunction, and interpolation falls
+back to available wet neighbors. This alternative does not fit independent
+circulations around islands. The two conventions define different regional
+decompositions, even when their reconstructed velocities are similar.
+
+Both modes retain the original `wet_mask` (1 for water). The writers mask
+copies of the data, not the arrays used for subsequent filtering.
 
 ## Source map
 

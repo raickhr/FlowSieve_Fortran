@@ -1,5 +1,6 @@
 ! Application-level NetCDF input, intermediate, and output operations.
 module read_write
+    use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
     use kinds
     use ncdf_wrapper
     use netcdf_io
@@ -187,12 +188,23 @@ module read_write
                 grid_dx(i,j) = real(radius,real_kind) * max(cos(lat(i,j)), 1.0e-8_real_kind) * dlon
                 grid_dy(i,j) = real(radius,real_kind) * dlat
                 grid_cell_area(i,j) = grid_dx(i,j) * grid_dy(i,j)
-                ! The derived grid starts all wet; no coastline mask is read here.
+                ! Regional velocities below supply the static wet mask.
                 grid_mask(i,j) = 1.0_real_kind
                 grid_depth(i,j) = 1.0_real_kind
                 grid_coriolis(i,j) = 2.0_real_kind * real(omega,real_kind) * sin(lat(i,j))
             end do
         end do
+
+        if (config%domain_type == 'regional' .and. config%grid_type /= 'C') then
+            ! Metrics here describe a regular lon/lat patch, not a rotated grid.
+            if (dlon <= 0 .or. dlat <= 0 .or. maxval(abs(lat)) >= acos(0.0_real_kind) .or. &
+                maxval(abs(lon(2:,:)-lon(:nxu-1,:)-dlon)) > 0.001_real_kind*dlon .or. &
+                maxval(abs(lat(:,2:)-lat(:,:nyu-1)-dlat)) > 0.001_real_kind*dlat .or. &
+                maxval(abs(lon(:,2:)-lon(:,:nyu-1))) > 0.001_real_kind*dlon .or. &
+                maxval(abs(lat(2:,:)-lat(:nxu-1,:))) > 0.001_real_kind*dlat) &
+                error stop 'regional A-grid solver requires regular longitude and latitude axes'
+            call read_regional_mask(file_id)
+        endif
 
         ! closing the grid file
         ncerr = nf90_close(file_id)
@@ -203,6 +215,68 @@ module read_write
 
         
     end subroutine get_grid_nc
+
+    subroutine regional_mask(file_id, name, values, wet)
+        ! A valid zero velocity is water. Test the actual NetCDF sentinel.
+        integer, intent(in) :: file_id
+        character(*), intent(in) :: name
+        real(real_kind), intent(in) :: values(:,:)
+        logical, intent(out) :: wet(:,:)
+        integer :: varid, status
+        real(real_kind) :: fill
+        status = nf90_inq_varid(file_id, trim(name), varid)
+        if (status /= nf90_noerr) call handle_err(status, 'finding regional velocity')
+        wet = ieee_is_finite(values) .and. abs(values) <= 1d20
+        status = nf90_get_att(file_id, varid, '_FillValue', fill)
+        if (status == nf90_noerr) then
+            if (ieee_is_finite(fill)) wet = wet .and. values /= fill
+        else if (status /= nf90_enotatt) then
+            call handle_err(status, 'reading regional velocity fill value')
+        endif
+    end subroutine
+
+    subroutine read_regional_mask(file_id)
+        ! PETSc assembly precedes the time loop. Read one slice for the
+        ! topology, then check each component against it before solving.
+        integer, intent(in) :: file_id
+        character(varname_len) :: name
+        character(units_len) :: units
+        character(longname_len) :: label
+        real(real_kind), allocatable :: values(:,:)
+        logical, allocatable :: wet(:,:)
+        allocate(values(nxu,nyu),wet(nxu,nyu))
+        if (config%num_of_vector2D_fields_to_read > 0) then
+            name = config%list_vector2DX_fieldsNames(1)
+            call getVar2D_WithAttrs_real(file_id, trim(name), 1, values, units, label, 'reading mask')
+        else if (config%num_of_vector3D_fields_to_read > 0) then
+            name = config%list_vector3DX_fieldsNames(1)
+            call getVar3DatZlevel_real(file_id, trim(name), 1, 1, values, units, label, 'reading mask')
+        else
+            return
+        endif
+        call regional_mask(file_id, name, values, wet)
+        if (.not. any(wet)) error stop 'no wet cells in regional velocity'
+        grid_mask = merge(1.0_real_kind, 0.0_real_kind, wet)
+        if (latitude_reversed) call reverse_y(grid_mask)
+        print *, 'Regional wet, dry cells:', count(wet), count(.not. wet)
+    end subroutine
+
+    subroutine check_regional_mask(file_id, name, values)
+        integer, intent(in) :: file_id
+        character(*), intent(in) :: name
+        real(real_kind), intent(inout) :: values(:,:)
+        logical, allocatable :: wet(:,:)
+        integer :: first, last, step
+        if (config%domain_type /= 'regional' .or. config%grid_type == 'C') return
+        allocate(wet(nxu,nyu))
+        call regional_mask(file_id, name, values, wet)
+        first = merge(nyu,1,latitude_reversed)
+        last = merge(1,nyu,latitude_reversed)
+        step = merge(-1,1,latitude_reversed)
+        if (any(wet .neqv. (grid_mask(:,first:last:step) > 0))) &
+            error stop 'regional A-grid solve requires the same wet mask for all components and records'
+        where (.not. wet) values = 0
+    end subroutine
 
     subroutine read_coordinate_field(file_id, var_id, nx, ny, is_longitude, values)
         ! Read either a 1-D coordinate vector or a 2-D curvilinear coordinate.
@@ -324,6 +398,10 @@ module read_write
 
             endif
 
+            call check_regional_mask(file_id, vector2DX_fields_info(field_count)%varname, &
+                                     vector2DX_fields(:,:,field_count))
+            call check_regional_mask(file_id, vector2DY_fields_info(field_count)%varname, &
+                                     vector2DY_fields(:,:,field_count))
             where (abs(vector2DX_fields(:,:, field_count)) > 1d20)
                 vector2DX_fields(:,:, field_count) = 0
             end where
@@ -350,6 +428,10 @@ module read_write
                                     &       vector3DY_fields_info(field_count)%long_name, &
                                     &       "getVar3DatZlevel_real vector3dy" )               
 
+                call check_regional_mask(file_id, vector3DX_fields_info(field_count)%varname, &
+                                         vector3DX_fields(:,:,z_count,field_count))
+                call check_regional_mask(file_id, vector3DY_fields_info(field_count)%varname, &
+                                         vector3DY_fields(:,:,z_count,field_count))
                 where (abs(vector3DX_fields(:,:, z_count, field_count)) > 1d20)
                     vector3DX_fields(:,:, z_count, field_count) = 0
                 end where
@@ -357,6 +439,11 @@ module read_write
                     vector3DY_fields(:,:, z_count, field_count) = 0
                 end where
             end do
+            ! A horizontal decomposition does not require a vertical velocity.
+            if (len_trim(vector3DZ_fields_info(field_count)%varname) == 0 .and. .not. config%do_filtering) then
+                vector3DZ_fields(:,:,:,field_count) = 0
+                cycle
+            endif
             do z_count =1, num_zlevels
                 z_index = arr_z_index(z_count)
                 call getVar3DatZlevel_real(file_id, trim(adjustl(vector3DZ_fields_info(field_count)%varname)), &
@@ -435,6 +522,53 @@ module read_write
         end do
     end subroutine reverse_helmholtz_output_latitude
 
+    subroutine finish_output_definition(file_id, xdim, ydim, varids, reverse, dry)
+        ! Only data variables get missing values. Keep the coordinates and
+        ! the original wet mask even when land was active during the solve.
+        integer, intent(in) :: file_id, xdim, ydim, varids(:)
+        logical, intent(in) :: reverse
+        logical, allocatable, intent(out) :: dry(:,:)
+        integer :: status, mask_id, k, xtype
+        integer, allocatable :: wet(:,:)
+        if (config%domain_type == 'regional' .and. config%grid_type /= 'C') then
+            status = nf90_def_var(file_id, 'wet_mask', nf90_int, [xdim,ydim], mask_id)
+            if (status /= nf90_noerr) call handle_err(status, 'defining wet mask')
+            do k = 1, size(varids)
+                status = nf90_inquire_variable(file_id, varids(k), xtype=xtype)
+                if (status /= nf90_noerr) call handle_err(status, 'checking output type')
+                if (xtype == nf90_float) then
+                    status = nf90_put_att(file_id, varids(k), '_FillValue', nf90_fill_float)
+                else
+                    status = nf90_put_att(file_id, varids(k), '_FillValue', nf90_fill_double)
+                endif
+                if (status /= nf90_noerr) call handle_err(status, 'defining land fill value')
+            end do
+            allocate(dry(nxu,nyu),wet(nxu,nyu))
+            if (reverse) then
+                dry = grid_mask(:,nyu:1:-1) <= 0
+            else
+                dry = grid_mask <= 0
+            endif
+            wet = merge(0,1,dry)
+        endif
+        status = nf90_enddef(file_id)
+        if (status /= nf90_noerr) call handle_err(status, 'ending output definition')
+        if (allocated(dry)) then
+            status = nf90_put_var(file_id, mask_id, wet)
+            if (status /= nf90_noerr) call handle_err(status, 'writing wet mask')
+        endif
+    end subroutine
+
+    subroutine mask_output(buffer, dry)
+        ! Never overwrite in-memory fields: filtering still needs the land extension.
+        real(real_kind), intent(inout) :: buffer(:,:,:)
+        logical, intent(in) :: dry(:,:)
+        integer :: k
+        do k = 1, size(buffer,3)
+            where (dry) buffer(:,:,k) = nf90_fill_double
+        end do
+    end subroutine
+
     subroutine writeDirectFilteredFields(fullfilename, x_dimname, y_dimname, z_dimname, filter_dimname, time_dimname)
         ! Write fields produced by the direct filtering path.
         character(len=*) , intent(in) :: fullfilename, x_dimname, y_dimname, z_dimname, filter_dimname, time_dimname
@@ -445,6 +579,7 @@ module read_write
         character(len=varname_len) :: varname
 
         integer(kind=int_kind), allocatable :: varids(:)
+        logical, allocatable :: dry(:,:)
 
         real(kind=real_kind) , allocatable:: dummy2d(:,:,:,:), dummy3d(:,:,:,:,:)  ! x, y, z, filterlength, time
 
@@ -628,8 +763,7 @@ module read_write
             
         end do
 
-        ncerr = nf90_enddef(file_id)
-        if (ncerr /= nf90_noerr) stop 'at enddef'
+        call finish_output_definition(file_id, xdim_id, ydim_id, varids, .false., dry)
 
         ! Put time, lengthscale and z co-ordinates value
 
@@ -654,12 +788,14 @@ module read_write
 
         if (trim(adjustl(config%coordinate_units)) == 'degrees') then
             if (config%longitude_is_2d) then
-                ncerr = nf90_put_var(file_id, lonvar_id, grid_lon * 180.0_real_kind / acos(-1.0_real_kind))
+                dummy2d(:,:,1,1) = grid_lon * 180.0_real_kind / acos(-1.0_real_kind)
+                ncerr = nf90_put_var(file_id, lonvar_id, dummy2d(:,:,1,1))
             else
                 ncerr = nf90_put_var(file_id, lonvar_id, grid_lon(:,1) * 180.0_real_kind / acos(-1.0_real_kind))
             endif
             if (config%latitude_is_2d) then
-                ncerr = nf90_put_var(file_id, latvar_id, grid_lat * 180.0_real_kind / acos(-1.0_real_kind))
+                dummy2d(:,:,1,1) = grid_lat * 180.0_real_kind / acos(-1.0_real_kind)
+                ncerr = nf90_put_var(file_id, latvar_id, dummy2d(:,:,1,1))
             else
                 ncerr = nf90_put_var(file_id, latvar_id, grid_lat(1,:) * 180.0_real_kind / acos(-1.0_real_kind))
             endif
@@ -683,7 +819,8 @@ module read_write
             var_index = 1
             do field_count =1, num_scalar2D_fields
                 dummy2d(:,:, 1,1) = OL_scalar2D_fields(:,:, field_count, counter)
-                ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
+                if (allocated(dry)) call mask_output(dummy2d(:,:,:,1), dry)
+                ncerr = nf90_put_var(file_id, varids(var_index), dummy2d,       &
                         start = (/1, 1, counter, 1/), &
                         count = (/nxu, nyu, 1, 1 /))
                 var_index = var_index + 1    
@@ -691,6 +828,7 @@ module read_write
 
             do field_count =1, num_scalar3D_fields
                 dummy3d(:,:, :, 1,1) = OL_scalar3D_fields(:,:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy3d(:,:,:,1,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
                         start = (/1, 1, 1, counter, 1/), &
                         count = (/nxu, nyu, nzu, 1, 1 /))
@@ -699,12 +837,14 @@ module read_write
 
             do field_count=1, num_vector2D_fields
                 dummy2d(:, :, 1,1) = OL_vector2DX_fields(:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy2d(:,:,:,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy2d,       &
                         start = (/1, 1, counter, 1/), &
                         count = (/nxu, nyu, 1, 1 /))
                 var_index = var_index + 1
 
                 dummy2d(:, :, 1,1) = OL_vector2DY_fields(:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy2d(:,:,:,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy2d,       &
                         start = (/1, 1, counter, 1/), &
                         count = (/nxu, nyu, 1, 1 /))
@@ -713,18 +853,21 @@ module read_write
 
             do field_count=1, num_vector3D_fields
                 dummy3d(:,:,:, 1,1) = OL_vector3DX_fields(:,:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy3d(:,:,:,1,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
                         start = (/1, 1, 1, counter, 1/), &
                         count = (/nxu, nyu, nzu, 1, 1 /))
                 var_index = var_index + 1
 
                 dummy3d(:,:,:, 1,1) = OL_vector3DY_fields(:,:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy3d(:,:,:,1,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
                         start = (/1, 1, 1, counter, 1/), &
                         count = (/nxu, nyu, nzu, 1, 1 /))
                 var_index = var_index + 1
                 
                 dummy3d(:,:,:, 1,1) = OL_vector3DZ_fields(:,:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy3d(:,:,:,1,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
                         start = (/1, 1, 1, counter, 1/), &
                         count = (/nxu, nyu, nzu, 1, 1 /))
@@ -753,6 +896,7 @@ module read_write
         character(len=varname_len) :: varname
 
         integer(kind=int_kind), allocatable :: varids(:)
+        logical, allocatable :: dry(:,:)
 
         real(kind=real_kind) , allocatable:: dummy2d(:,:,:), & ! x, y, time
                                              dummy3d(:,:,:,:)  ! x, y, z, time
@@ -987,8 +1131,7 @@ module read_write
             
         end do
 
-        ncerr = nf90_enddef(file_id)
-        if (ncerr /= nf90_noerr) stop 'at enddef'
+        call finish_output_definition(file_id, xdim_id, ydim_id, varids, latitude_reversed, dry)
 
         ! Put time, lengthscale and z co-ordinates value
 
@@ -1009,16 +1152,20 @@ module read_write
         first_y = merge(nyu,1,latitude_reversed)
         last_y = merge(1,nyu,latitude_reversed)
         stride_y = merge(-1,1,latitude_reversed)
+        ! Reuse the heap buffer: passing an array expression to nf90_put_var
+        ! creates a full-grid stack temporary (12 MB for a ROMS coordinate).
         coordinate_scale = 1.0_real_kind
         if (config%coordinate_units == 'degrees') coordinate_scale = 180.0_real_kind/acos(-1.0_real_kind)
         if (config%longitude_is_2d) then
-            ncerr = nf90_put_var(file_id, lonvar_id, grid_lon(:,first_y:last_y:stride_y)*coordinate_scale)
+            dummy2d(:,:,1) = grid_lon(:,first_y:last_y:stride_y)*coordinate_scale
+            ncerr = nf90_put_var(file_id, lonvar_id, dummy2d(:,:,1))
         else
             ncerr = nf90_put_var(file_id, lonvar_id, grid_lon(:,1)*coordinate_scale)
         endif
         if (ncerr /= nf90_noerr) call handle_err(ncerr, 'writing longitude values')
         if (config%latitude_is_2d) then
-            ncerr = nf90_put_var(file_id, latvar_id, grid_lat(:,first_y:last_y:stride_y)*coordinate_scale)
+            dummy2d(:,:,1) = grid_lat(:,first_y:last_y:stride_y)*coordinate_scale
+            ncerr = nf90_put_var(file_id, latvar_id, dummy2d(:,:,1))
         else
             ncerr = nf90_put_var(file_id, latvar_id, grid_lat(1,first_y:last_y:stride_y)*coordinate_scale)
         endif
@@ -1029,18 +1176,21 @@ module read_write
 
         do field_count=1, num_vector2D_fields
             dummy2d(:, :, 1) = phi2D_fields(:, :, field_count)
+            if (allocated(dry)) call mask_output(dummy2d(:,:,:), dry)
             ncerr = nf90_put_var(file_id, varids(var_index), dummy2d,       &
                     start = (/1, 1, 1/), &
                     count = (/nxu, nyu, 1 /))
             var_index = var_index + 1
 
             dummy2d(:, :, 1) = psi2D_fields(:, :, field_count)
+            if (allocated(dry)) call mask_output(dummy2d(:,:,:), dry)
             ncerr = nf90_put_var(file_id, varids(var_index), dummy2d,       &
                     start = (/1, 1, 1/), &
                     count = (/nxu, nyu, 1 /))
             var_index = var_index + 1
 
             dummy2d(:, :, 1) = vector2DX_phi_fields(:, :, field_count)
+            if (allocated(dry)) call mask_output(dummy2d(:,:,:), dry)
             if (trim(adjustl(config%grid_type)) == 'C') then
                 if (trim(adjustl(config%domain_type)) == 'global') then
                     ncerr = nf90_put_var(file_id, varids(var_index), dummy2d, start=(/1,1,1/), count=(/nxu,nyu,1/))
@@ -1056,6 +1206,7 @@ module read_write
             var_index = var_index + 1
 
             dummy2d(:, :, 1) = vector2DY_phi_fields(:, :, field_count)
+            if (allocated(dry)) call mask_output(dummy2d(:,:,:), dry)
             if (trim(adjustl(config%grid_type)) == 'C') then
                 dummy2d(:, nyu, 1) = 0.0_real_kind
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy2d(:,1:nyu-1,:), start=(/1,1,1/), count=(/nxu,nyu-1,1/))
@@ -1067,6 +1218,7 @@ module read_write
             var_index = var_index + 1
 
             dummy2d(:, :, 1) = vector2DX_psi_fields(:, :, field_count)
+            if (allocated(dry)) call mask_output(dummy2d(:,:,:), dry)
             if (trim(adjustl(config%grid_type)) == 'C') then
                 if (trim(adjustl(config%domain_type)) == 'global') then
                     ncerr = nf90_put_var(file_id, varids(var_index), dummy2d, start=(/1,1,1/), count=(/nxu,nyu,1/))
@@ -1082,6 +1234,7 @@ module read_write
             var_index = var_index + 1
 
             dummy2d(:, :, 1) = vector2DY_psi_fields(:, :, field_count)
+            if (allocated(dry)) call mask_output(dummy2d(:,:,:), dry)
             if (trim(adjustl(config%grid_type)) == 'C') then
                 dummy2d(:, nyu, 1) = 0.0_real_kind
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy2d(:,1:nyu-1,:), start=(/1,1,1/), count=(/nxu,nyu-1,1/))
@@ -1095,36 +1248,42 @@ module read_write
 
         do field_count=1, num_vector3D_fields
             dummy3d(:,:,:, 1) = phi3D_fields(:,:, :, field_count)
+            if (allocated(dry)) call mask_output(dummy3d(:,:,:,1), dry)
             ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
                     start = (/1, 1, 1, 1/), &
                     count = (/nxu, nyu, nzu, 1 /))
             var_index = var_index + 1
 
             dummy3d(:,:,:, 1) = psi3D_fields(:,:, :, field_count)
+            if (allocated(dry)) call mask_output(dummy3d(:,:,:,1), dry)
             ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
                     start = (/1, 1, 1, 1/), &
                     count = (/nxu, nyu, nzu, 1 /))
             var_index = var_index + 1
 
             dummy3d(:,:,:, 1) = vector3DX_phi_fields(:,:, :, field_count)
+            if (allocated(dry)) call mask_output(dummy3d(:,:,:,1), dry)
             ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
                     start = (/1, 1, 1, 1/), &
                     count = (/nxu, nyu, nzu, 1 /))
             var_index = var_index + 1
 
             dummy3d(:,:,:, 1) = vector3DY_phi_fields(:,:, :, field_count)
+            if (allocated(dry)) call mask_output(dummy3d(:,:,:,1), dry)
             ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
                     start = (/1, 1, 1, 1/), &
                     count = (/nxu, nyu, nzu, 1 /))
             var_index = var_index + 1
 
             dummy3d(:,:,:, 1) = vector3DX_psi_fields(:,:, :, field_count)
+            if (allocated(dry)) call mask_output(dummy3d(:,:,:,1), dry)
             ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
                     start = (/1, 1, 1, 1/), &
                     count = (/nxu, nyu, nzu, 1 /))
             var_index = var_index + 1
 
             dummy3d(:,:,:, 1) = vector3DY_psi_fields(:,:, :, field_count)
+            if (allocated(dry)) call mask_output(dummy3d(:,:,:,1), dry)
             ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
                     start = (/1, 1, 1, 1/), &
                     count = (/nxu, nyu, nzu, 1 /))
@@ -1285,6 +1444,18 @@ module read_write
             end do
         end do
 
+        ! A masked file does not retain the extension over land. Never
+        ! pass its missing-value sentinel to a later filter-only run.
+        if (config%domain_type == 'regional' .and. config%grid_type /= 'C') then
+            do field_count = 1, num_vector2D_fields
+                where (phi2D_fields(:,:,field_count) == nf90_fill_double) phi2D_fields(:,:,field_count) = 0
+                where (psi2D_fields(:,:,field_count) == nf90_fill_double) psi2D_fields(:,:,field_count) = 0
+            end do
+            do field_count = 1, num_vector3D_fields
+                where (phi3D_fields(:,:,:,field_count) == nf90_fill_double) phi3D_fields(:,:,:,field_count) = 0
+                where (psi3D_fields(:,:,:,field_count) == nf90_fill_double) psi3D_fields(:,:,:,field_count) = 0
+            end do
+        endif
         if (latitude_reversed) call reverse_helmholtz_output_latitude()
         ncerr = nf90_close(file_id)
         print *, 'closed file  ', trim(adjustl(filename)), ' ... '
@@ -1306,6 +1477,7 @@ module read_write
         character(len=varname_len) :: varname
 
         integer(kind=int_kind), allocatable :: varids(:)
+        logical, allocatable :: dry(:,:)
 
         real(kind=real_kind) , allocatable:: dummy2d(:,:,:,:), dummy3d(:,:,:,:,:) ! x, y, z, filterlength, time
 
@@ -1569,13 +1741,7 @@ module read_write
         end do
         ! print *, '3D scalar definition complete'
 
-        ncerr = nf90_enddef(file_id)
-        ! if (ncerr /= nf90_noerr) stop 'at enddef'
-        ! print *, 'all definition complete'
-        if (ncerr /= NF90_NOERR) then
-            print *, 'Error ending define mode:', nf90_strerror(ncerr)
-            stop
-        endif
+        call finish_output_definition(file_id, xdim_id, ydim_id, varids, .false., dry)
 
         ! Put time, lengthscale and z co-ordinates value
 
@@ -1604,12 +1770,14 @@ module read_write
 
         if (trim(adjustl(config%coordinate_units)) == 'degrees') then
             if (config%longitude_is_2d) then
-                ncerr = nf90_put_var(file_id, lonvar_id, grid_lon * 180.0_real_kind / acos(-1.0_real_kind))
+                dummy2d(:,:,1,1) = grid_lon * 180.0_real_kind / acos(-1.0_real_kind)
+                ncerr = nf90_put_var(file_id, lonvar_id, dummy2d(:,:,1,1))
             else
                 ncerr = nf90_put_var(file_id, lonvar_id, grid_lon(:,1) * 180.0_real_kind / acos(-1.0_real_kind))
             endif
             if (config%latitude_is_2d) then
-                ncerr = nf90_put_var(file_id, latvar_id, grid_lat * 180.0_real_kind / acos(-1.0_real_kind))
+                dummy2d(:,:,1,1) = grid_lat * 180.0_real_kind / acos(-1.0_real_kind)
+                ncerr = nf90_put_var(file_id, latvar_id, dummy2d(:,:,1,1))
             else
                 ncerr = nf90_put_var(file_id, latvar_id, grid_lat(1,:) * 180.0_real_kind / acos(-1.0_real_kind))
             endif
@@ -1634,6 +1802,7 @@ module read_write
             var_index = 1
             do field_count =1, num_scalar2D_fields
                 dummy2d(:,:, 1,1) = OL_scalar2D_fields(:,:, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy2d(:,:,:,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy2d,       &
                         start = (/1, 1, counter, 1/), &
                         count = (/nxu, nyu, 1, 1 /))
@@ -1643,6 +1812,7 @@ module read_write
 
             do field_count =1, num_scalar3D_fields
                 dummy3d(:,:, :, 1,1) = OL_scalar3D_fields(:,:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy3d(:,:,:,1,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
                         start = (/1, 1, 1, counter, 1/), &
                         count = (/nxu, nyu, nzu, 1, 1 /))
@@ -1652,36 +1822,42 @@ module read_write
 
             do field_count=1, num_vector2D_fields
                 dummy2d(:, :, 1,1) = OL_phi2D_fields(:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy2d(:,:,:,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy2d,       &
                         start = (/1, 1, counter, 1/), &
                         count = (/nxu, nyu, 1, 1 /))
                 var_index = var_index + 1
 
                 dummy2d(:, :, 1,1) = OL_psi2D_fields(:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy2d(:,:,:,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy2d,       &
                         start = (/1, 1, counter, 1/), &
                         count = (/nxu, nyu, 1, 1 /))
                 var_index = var_index + 1
 
                 dummy2d(:, :, 1,1) = OL_vector2DX_phi_fields(:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy2d(:,:,:,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy2d,       &
                         start = (/1, 1, counter, 1/), &
                         count = (/nxu, nyu, 1, 1 /))
                 var_index = var_index + 1
 
                 dummy2d(:, :, 1,1) = OL_vector2DY_phi_fields(:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy2d(:,:,:,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy2d,       &
                         start = (/1, 1, counter, 1/), &
                         count = (/nxu, nyu, 1, 1 /))
                 var_index = var_index + 1
 
                 dummy2d(:, :, 1,1) = OL_vector2DX_psi_fields(:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy2d(:,:,:,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy2d,       &
                         start = (/1, 1, counter, 1/), &
                         count = (/nxu, nyu, 1, 1 /))
                 var_index = var_index + 1
 
                 dummy2d(:, :, 1,1) = OL_vector2DY_psi_fields(:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy2d(:,:,:,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy2d,       &
                         start = (/1, 1, counter, 1/), &
                         count = (/nxu, nyu, 1, 1 /))
@@ -1691,6 +1867,7 @@ module read_write
 
             do field_count=1, num_vector3D_fields
                 dummy3d(:,:,:, 1,1) = OL_phi3D_fields(:,:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy3d(:,:,:,1,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
                         start = (/1, 1, 1, counter, 1/), &
                         count = (/nxu, nyu, nzu, 1, 1 /))
@@ -1698,6 +1875,7 @@ module read_write
                 ! print *, '3d phi write complete'
 
                 dummy3d(:,:,:, 1,1) = OL_psi3D_fields(:,:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy3d(:,:,:,1,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
                         start = (/1, 1, 1, counter, 1/), &
                         count = (/nxu, nyu, nzu, 1, 1 /))
@@ -1705,6 +1883,7 @@ module read_write
                 ! print *, '3d psi write complete'
 
                 dummy3d(:,:,:, 1,1) = OL_vector3DX_phi_fields(:,:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy3d(:,:,:,1,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
                         start = (/1, 1, 1, counter, 1/), &
                         count = (/nxu, nyu, nzu, 1, 1 /))
@@ -1712,6 +1891,7 @@ module read_write
                 ! print *, '3d xvec phi write complete'
 
                 dummy3d(:,:,:, 1,1) = OL_vector3DY_phi_fields(:,:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy3d(:,:,:,1,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
                         start = (/1, 1, 1, counter, 1/), &
                         count = (/nxu, nyu, nzu, 1, 1 /))
@@ -1719,6 +1899,7 @@ module read_write
                 ! print *, '3d yvec phi write complete'
 
                 dummy3d(:,:,:, 1,1) = OL_vector3DX_psi_fields(:,:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy3d(:,:,:,1,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
                         start = (/1, 1, 1, counter, 1/), &
                         count = (/nxu, nyu, nzu, 1, 1 /))
@@ -1726,6 +1907,7 @@ module read_write
                 !print *, '3d xvec psi write complete'
 
                 dummy3d(:,:,:, 1,1) = OL_vector3DY_psi_fields(:,:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy3d(:,:,:,1,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
                         start = (/1, 1, 1, counter, 1/), &
                         count = (/nxu, nyu, nzu, 1, 1 /))
@@ -1733,6 +1915,7 @@ module read_write
                 !print *, '3d yvec psi write complete'
                 
                 dummy3d(:,:,:, 1,1) = OL_vector3DZ_fields(:,:, :, field_count, counter)
+                if (allocated(dry)) call mask_output(dummy3d(:,:,:,1,1), dry)
                 ncerr = nf90_put_var(file_id, varids(var_index), dummy3d,       &
                         start = (/1, 1, 1, counter, 1/), &
                         count = (/nxu, nyu, nzu, 1, 1 /))

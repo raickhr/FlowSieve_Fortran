@@ -73,6 +73,17 @@ Look in the case directory for `OUTPUT/ERA5_test_phi_psi_time001.nc` and
 [run guide](source/Running.md) for separate case directories, a manual MPI
 launch, metrics and troubleshooting.
 
+### ROMS: regional A-grid currents
+
+Place the single-record ROMS fixture in `tests/ROMS_Agrid_test/INPUT/ROMS_test.nc`.
+The [ROMS namelist](tests/ROMS_Agrid_test/flowsieve.in) selects regional
+LSQR for the depth-averaged and single-level RHO-point current pairs.
+See the [run guide](source/Running.md) for mask and grid requirements.
+
+```bash
+MPI_NPROCS=18 ./tests/ROMS_Agrid_test/run_test.sh
+```
+
 ## Scientific background
 
 - Aluie, Hussein. _["Convolutions on the Sphere: Commutation with Differential Operators"](https://doi.org/10.1007/s13137-019-0133-6)_, GEM - International Journal on Geomathematics, **10**(1), 2019.

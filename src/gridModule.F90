@@ -18,6 +18,9 @@ module gridModule
        &   grid_depth                         ! layer depth/thickness
        
     integer (kind = int_kind) :: nxu, nyu, nzu
+    ! Keep the physical coastline for filling and output, independent of
+    ! the computational domain used for interpolation and decomposition.
+    logical, allocatable :: grid_active(:,:)
     logical :: latitude_reversed = .false.
        
        
@@ -43,7 +46,7 @@ module gridModule
             allocate(grid_dx(nxu, nyu), grid_dy(nxu, nyu), &
                 &   grid_lat(nxu, nyu), grid_lon(nxu, nyu), &
                 &   grid_cell_area(nxu, nyu), grid_coriolis(nxu, nyu), &
-                &   grid_mask(nxu, nyu), grid_depth(nxu, nyu), stat=ierr)
+                &   grid_mask(nxu, nyu), grid_active(nxu, nyu), grid_depth(nxu, nyu), stat=ierr)
 
             if ( ierr /= 0 ) then
                 print *,'ERROR : could not allocate xy grid at rank', taskid
@@ -61,6 +64,7 @@ module gridModule
             call MPI_BCAST(grid_lat, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
             call MPI_BCAST(grid_lon, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
             call MPI_BCAST(grid_mask, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
+            grid_active = config%do_land_fill .or. grid_mask > 0
             call MPI_BCAST(grid_cell_area, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
             call MPI_BCAST(grid_depth, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
             call MPI_BCAST(grid_coriolis, nxu*nyu, MPI_DOUBLE_PRECISION , MASTER, MPI_COMM_WORLD, i_err)
@@ -70,7 +74,7 @@ module gridModule
         subroutine deallocate_gridVars()
             ! Release all grid arrays after processing is complete.
             deallocate(grid_dx, grid_dy, grid_lat, grid_lon, grid_cell_area, &
-                    &   grid_coriolis, grid_mask, grid_depth)
+                    &   grid_coriolis, grid_mask, grid_active, grid_depth)
         end subroutine
 
 end module

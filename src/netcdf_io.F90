@@ -88,7 +88,8 @@ module netcdf_io
         character (len=longname_len), intent(out) :: long_name
         real (kind=real_kind), intent(out):: varArr(:,:)
 
-        integer :: ncerr, varid, endcount(4),startcount(4)! ,  longnamelength !,unitlength
+        integer :: ncerr, varid, endcount(4), startcount(4), dims(4), ndims
+        character(len=varname_len) :: first_dim
         real(kind=real_kind), allocatable :: tmp(:,:)
 
         ! check to see if variable is present
@@ -104,12 +105,22 @@ module netcdf_io
         if (ncerr .NE. nf90_noerr) call handle_err(ncerr, "error obtaining long_name of "//varname_in_ncfile)
 
         startcount = (/1, 1, z_index, time_index/) !x, y, z, time
-        endcount = (/nyu, nxu, 1 , 1/)
-
-        allocate(tmp(nyu,nxu))
-        ncerr = nf90_get_var(fileid, varid, tmp, startcount, endcount)
-        if (ncerr == nf90_noerr) varArr = transpose(tmp)
-        deallocate(tmp)
+        ! Fortran reverses CDL dimensions. ROMS (time,s,eta,xi) is
+        ! already in x,y order; retain support for the transposed layout.
+        ncerr = nf90_inquire_variable(fileid, varid, ndims=ndims, dimids=dims)
+        if (ncerr /= nf90_noerr) call handle_err(ncerr, error_string)
+        if (ndims /= 4) error stop 'expected two horizontal dimensions, depth and time'
+        ncerr = nf90_inquire_dimension(fileid, dims(1), name=first_dim)
+        if (ncerr /= nf90_noerr) call handle_err(ncerr, error_string)
+        if (first_dim == config%x_dim_name) then
+            endcount = (/nxu, nyu, 1, 1/)
+            ncerr = nf90_get_var(fileid, varid, varArr, startcount, endcount)
+        else
+            endcount = (/nyu, nxu, 1, 1/)
+            allocate(tmp(nyu,nxu))
+            ncerr = nf90_get_var(fileid, varid, tmp, startcount, endcount)
+            if (ncerr == nf90_noerr) varArr = transpose(tmp)
+        endif
         if ( ncerr .NE. nf90_noerr )  call handle_err(ncerr, error_string)
         print *,'complete reading ', varname_in_ncfile
     end subroutine

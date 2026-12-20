@@ -1,4 +1,4 @@
-! Optional preprocessing operations applied before spatial filtering.
+! Extend input fields before restriction, velocity interpolation and filtering.
 module preprocess
     use, intrinsic :: ieee_arithmetic
     use kinds
@@ -46,52 +46,86 @@ module preprocess
         real(kind=real_kind), intent(inout) :: field(:,:)
         character(len=*), intent(in) :: method
         real(kind=real_kind), intent(in) :: value
-        real(kind=real_kind), allocatable :: next(:,:)
-        logical, allocatable :: known(:,:)
-        integer :: i, j, iteration
-        character(len=16) :: normalized_method
+        real(real_kind), allocatable :: next(:,:)
+        logical, allocatable :: known(:,:), updated(:,:)
+        integer :: i, j, iteration, nx, ny, n
+        real(real_kind) :: total
 
-        normalized_method = trim(adjustl(method))
-        allocate(next(size(field,1),size(field,2)), known(size(field,1),size(field,2)))
+        nx = size(field,1)
+        ny = size(field,2)
         where (.not. ieee_is_finite(field)) field = value
-        if (normalized_method == 'constant' .or. normalized_method == 'value' .or. normalized_method == 'zero') then
-            where (grid_mask <= 0) field = value
-        else if (normalized_method == 'nearest') then
-            known = grid_mask > 0
-            do iteration = 1, size(field,1) + size(field,2)
+        where (grid_mask <= 0) field = value
+        select case (trim(adjustl(method)))
+        case ('constant', 'value')
+            return
+        case ('zero')
+            where (grid_mask <= 0) field = 0
+        case ('nearest')
+            ! Propagate exactly one layer per sweep. A false halo keeps
+            ! boundary lookups in bounds without relying on short circuiting.
+            allocate(known(0:nx+1,0:ny+1), updated(nx,ny), next(nx,ny))
+            known = .false.
+            known(1:nx,1:ny) = grid_mask > 0
+            do iteration = 1, nx + ny
+                if (all(known(1:nx,1:ny))) exit
                 next = field
-                do j = 1, size(field,2)
-                    do i = 1, size(field,1)
-                        if (.not. known(i,j)) then
-                            if (i > 1 .and. known(i-1,j)) then
-                                next(i,j) = field(i-1,j)
-                            else if (i < size(field,1) .and. known(i+1,j)) then
-                                next(i,j) = field(i+1,j)
-                            else if (j > 1 .and. known(i,j-1)) then
-                                next(i,j) = field(i,j-1)
-                            else if (j < size(field,2) .and. known(i,j+1)) then
-                                next(i,j) = field(i,j+1)
-                            else
-                                cycle
-                            endif
-                            known(i,j) = .true.
+                updated = known(1:nx,1:ny)
+                do j = 1, ny
+                    do i = 1, nx
+                        if (known(i,j)) cycle
+                        if (known(i-1,j)) then
+                            next(i,j) = field(i-1,j)
+                        else if (known(i+1,j)) then
+                            next(i,j) = field(i+1,j)
+                        else if (known(i,j-1)) then
+                            next(i,j) = field(i,j-1)
+                        else if (known(i,j+1)) then
+                            next(i,j) = field(i,j+1)
+                        else
+                            cycle
                         endif
+                        updated(i,j) = .true.
                     end do
                 end do
                 field = next
-                if (all(known .or. grid_mask > 0)) exit
+                known(1:nx,1:ny) = updated
             end do
-        else if (normalized_method == 'harmonic' .or. normalized_method == 'laplacian') then
+        case ('harmonic', 'laplacian')
+            ! Jacobi sweeps use the previous iterate, with fixed water
+            ! values. Only longitude on a global grid can wrap.
+            if (all(grid_mask > 0)) return
+            allocate(next(nx,ny))
+            next = field
             do iteration = 1, niter_laplace_smooth
-                next = 0.25_real_kind * (cshift(field,1,1) + cshift(field,-1,1) + &
-                    cshift(field,1,2) + cshift(field,-1,2))
-                where (grid_mask > 0) next = field
+                do j = 1, ny
+                    do i = 1, nx
+                        if (grid_mask(i,j) > 0) cycle
+                        total = 0
+                        n = 0
+                        if (i > 1 .or. config%domain_type == 'global') then
+                            total = total + field(modulo(i-2,nx)+1,j)
+                            n = n+1
+                        endif
+                        if (i < nx .or. config%domain_type == 'global') then
+                            total = total + field(mod(i,nx)+1,j)
+                            n = n+1
+                        endif
+                        if (j > 1) then
+                            total = total + field(i,j-1)
+                            n = n+1
+                        endif
+                        if (j < ny) then
+                            total = total + field(i,j+1)
+                            n = n+1
+                        endif
+                        if (n > 0) next(i,j) = total/n
+                    end do
+                end do
                 field = next
             end do
-        else
-            error stop 'Unknown fill method: use nearest, harmonic, or constant'
-        endif
-        deallocate(next, known)
+        case default
+            error stop 'Unknown fill method: use nearest, harmonic, zero or constant'
+        end select
     end subroutine fill2d
 
     subroutine laplaceSmoothLand_legacy()

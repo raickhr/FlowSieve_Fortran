@@ -93,18 +93,20 @@ list_coarse_factor_levels = 9, 5, 3, 2, 1
 list_filterLength = 1000        ! Full filter length in kilometres.
 /
 
+! Horizontal velocities use zero on land before interpolation.
+! Select 'harmonic' per component for Laplace relaxation instead.
 &fillList
 scalar2D_fill_method = 'harmonic'
 scalar2D_fill_value = 0.0
 scalar3D_fill_method = 'harmonic'
 scalar3D_fill_value = 0.0
-vector2DX_fill_method = 'harmonic'
+vector2DX_fill_method = 'constant'
 vector2DX_fill_value = 0.0
-vector2DY_fill_method = 'harmonic'
+vector2DY_fill_method = 'constant'
 vector2DY_fill_value = 0.0
-vector3DX_fill_method = 'harmonic'
+vector3DX_fill_method = 'constant'
 vector3DX_fill_value = 0.0
-vector3DY_fill_method = 'harmonic'
+vector3DY_fill_method = 'constant'
 vector3DY_fill_value = 0.0
 vector3DZ_fill_method = 'constant'
 vector3DZ_fill_value = 0.0

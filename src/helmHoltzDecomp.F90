@@ -969,7 +969,58 @@ contains
     !=======================================================================
     ! Distributed C-grid operator and vector assembly.
     !=======================================================================
-    subroutine set_mat_cgrid(self, nx, ny, dx, dy, lat)
+    subroutine regional_rows(self, nx, ny, dx, dy, wet, first, last, n_u, base_rows, scale)
+        ! Nonperiodic faces join active centers, including land when filled.
+        ! Psi lives on fully active squares. Its zero extension to inactive cells
+        ! and perimeter makes the rotational part tangent to those boundaries.
+        ! LSQR from zero leaves unused columns and constant phi modes at zero.
+        class(linearSystemMat), intent(inout) :: self
+        integer, intent(in) :: nx, ny
+        real(real_kind), intent(in) :: dx(nx,ny), dy(nx,ny), scale
+        logical, intent(in) :: wet(nx,ny)
+        PetscInt, intent(in) :: first, last, n_u, base_rows
+        PetscInt :: row, q, i, j, di, dj, a, b, corner
+        logical, allocatable :: interior(:,:)
+        real(real_kind) :: grad, rot
+        allocate(interior(0:nx,0:ny))
+        interior = .false.
+        interior(1:nx-1,1:ny-1) = wet(:nx-1,:ny-1) .and. wet(2:,:ny-1) .and. wet(:nx-1,2:) .and. wet(2:,2:)
+        do row = first, last-1
+            if (row >= base_rows) then
+                call MatSetValue(self%A, row, row-base_rows, sqrt(dble(config%regularization)), ADD_VALUES, ierr)
+                if (ierr /= 0) error stop 'regional penalty insertion failed'
+                cycle
+            endif
+            if (row < n_u) then
+                i = mod(row,nx-1)+1
+                j = row/(nx-1)+1
+                di = 1
+                dj = 0
+                grad = scale/dx(i,j)
+                rot = scale/dy(i,j)
+            else
+                q = row-n_u
+                i = mod(q,nx)+1
+                j = q/nx+1
+                di = 0
+                dj = 1
+                grad = scale/dy(i,j)
+                rot = -scale/(0.5_real_kind*(dx(i,j)+dx(i,j+1)))
+            endif
+            if (.not. (wet(i,j) .and. wet(i+di,j+dj))) cycle
+            a = (j-1)*nx+i-1
+            b = a+di+nx*dj
+            corner = nx*ny+a
+            call MatSetValue(self%A, row, a, grad, ADD_VALUES, ierr)
+            call MatSetValue(self%A, row, b, -grad, ADD_VALUES, ierr)
+            if (interior(i,j)) call MatSetValue(self%A, row, corner, rot, ADD_VALUES, ierr)
+            if (interior(i-dj,j-di)) &
+                call MatSetValue(self%A, row, corner-dj-nx*di, -rot, ADD_VALUES, ierr)
+            if (ierr /= 0) error stop 'regional face insertion failed'
+        end do
+    end subroutine regional_rows
+
+    subroutine set_mat_cgrid(self, nx, ny, dx, dy, lat, wet)
         ! Assemble owned face, pole and gauge rows once per grid level, then configure the reusable PETSc solver.
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
@@ -980,6 +1031,10 @@ contains
         real(kind=real_kind) :: dlat, dlon, scale_length, cosp, row_scale, row_norm
         real(kind=dbl_kind) :: t_assembly
 
+        logical :: regional
+        logical, intent(in) :: wet(nx,ny)
+
+        regional = config%domain_type == 'regional'
         ! Global longitude is periodic: retain one face per longitude cell
         ! and wrap the final face/corner back to longitude one.
         n_u = int(nx*(ny-2), kind=kind(n_u))
@@ -987,6 +1042,12 @@ contains
         ! Add one periodic pole-consistency equation for every longitude at
         ! each pole, plus two scalar gauge constraints.
         base_rows = n_u + n_v + 2*nx + 2
+        if (regional) then
+            if (config%solver_type /= 'lsqr' .or. config%grid_type == 'C') &
+                error stop 'regional Helmholtz supports A-grid LSQR'
+            n_u = (nx-1)*ny
+            base_rows = n_u + n_v
+        endif
         n_rows = base_rows
         n_cols = int(nx*ny + nx*(ny-1), kind=kind(n_cols))
         if (trim(adjustl(config%solver_type)) == 'lsqr' .and. config%regularization > 0.0_real_kind) then
@@ -1007,6 +1068,9 @@ contains
         call MatSetUp(self%A, ierr)
         call MatGetOwnershipRange(self%A, first, last, ierr)
 
+        if (regional) then
+            call regional_rows(self, nx, ny, dx, dy, wet, first, last, n_u, base_rows, scale_length)
+        else
         do row = first, last-1
             if (row < n_u) then
                 q = row
@@ -1095,6 +1159,7 @@ contains
             endif
             if (ierr /= 0) error stop 'C-grid matrix value insertion failed'
         end do
+        endif
         call MatAssemblyBegin(self%A, MAT_FINAL_ASSEMBLY, ierr)
         call MatAssemblyEnd(self%A, MAT_FINAL_ASSEMBLY, ierr)
         if (config%verbose .and. rank == 0) write(*,'(A,F10.3,A)') &
@@ -1151,7 +1216,7 @@ contains
             call KSPGetPC(self%ksp, pc, ierr)
             if (ierr /= 0) error stop 'KSPGetPC failed'
             if (trim(adjustl(config%solver_type)) == 'lsqr') then
-                ! The overdetermined operator has two more rows than columns;
+                ! The face operator is rectangular;
                 ! square point preconditioners are incompatible with LSQR here.
                 call PCSetType(pc, PCNONE, ierr)
             else
@@ -1174,26 +1239,20 @@ contains
         logical, intent(in) :: wet(nx,ny)
         integer :: order
         logical :: periodic
-        PetscInt :: n_u, n_v, row, i, j, q, u_stride, v_stride
+        PetscInt :: n_u, n_v, row, i, j, q, u_stride
         real(kind=real_kind) :: dlat, scale_length, dlon, cosp, dx_spherical, dy_spherical
         real(kind=real_kind) :: row_scale, row_norm
         real(kind=dbl_kind) :: t_rhs
 
-        ! Keep the RHS layout identical to set_mat_cgrid.  A global C grid
-        ! has one eastward face for every longitude and every interior
-        ! latitude; its seam is represented by periodic wrapping in the
-        ! matrix.  Regional grids retain the legacy open-boundary layout.
-        if (trim(adjustl(config%domain_type)) == 'global') then
-            n_u = int(nx*(ny-2),kind=kind(n_u))
-            n_v = int(nx*(ny-1),kind=kind(n_v))
-            u_stride = nx
-            v_stride = nx
-        else
-            n_u = int((nx-1)*(ny-2),kind=kind(n_u))
-            n_v = int((nx-2)*(ny-1),kind=kind(n_v))
-            u_stride = nx-1
-            v_stride = nx-2
-        endif
+        integer :: first_u, last_u
+        ! Both layouts use all internal north faces. A regional grid has
+        ! no seam, poles or gauge rows, and includes the outer latitude bands.
+        periodic = config%domain_type == 'global'
+        first_u = merge(2,1,periodic)
+        last_u = merge(ny-1,ny,periodic)
+        u_stride = merge(nx,nx-1,periodic)
+        n_u = u_stride*(last_u-first_u+1)
+        n_v = nx*(ny-1)
         t_rhs = MPI_Wtime()
         dlat = sum(lat(1,2:ny)-lat(1,1:ny-1)) / real(max(1,ny-1),real_kind)
         scale_length = real(radius,real_kind) * dlat
@@ -1204,19 +1263,11 @@ contains
         if (rank == 0) then
             if (config%verbose) write(*,*) 'TRACE: C-grid RHS input maxima', maxval(abs(uvel)), maxval(abs(vvel))
             if (trim(adjustl(config%grid_type)) == 'C') then
-                if (trim(adjustl(config%domain_type)) == 'global') then
-                    u_c = uvel(1:nx,1:ny)
-                    v_c = vvel(1:nx,1:ny-1)
-                else
-                    u_c(1:nx-1,:) = uvel(1:nx-1,1:ny)
-                    v_c(1:nx-2,:) = vvel(1:nx-2,1:ny-1)
-                endif
+                u_c = uvel(1:nx,1:ny)
+                v_c = vvel(1:nx,1:ny-1)
             else
-                periodic = config%domain_type == 'global'
                 order = config%velocity_interpolation_order
-                ! Only interior u rows belong to the operator. In particular,
-                ! no eastward face is defined at a geographic pole.
-                do j = 2, ny-1
+                do j = first_u, last_u
                     u_c(:u_stride,j) = midpoints(uvel(:,j),wet(:,j),order,periodic)
                 end do
                 do i = 1, nx
@@ -1224,14 +1275,13 @@ contains
                 end do
             endif
             do q=0,n_u-1
-                if (trim(adjustl(config%domain_type)) == 'global') then
-                    i = mod(q,nx)+1
-                else
-                    i = mod(q,nx-1)+1
+                i = mod(q,u_stride)+1
+                j = q/u_stride+first_u
+                if (.not. periodic) then
+                    if (.not. (wet(i,j) .and. wet(i+1,j))) cycle
                 endif
-                j = q/u_stride+2
                 row_scale = 1.0_real_kind
-                if (trim(adjustl(config%solver_type)) == 'lsqr') then
+                if (periodic .and. config%solver_type == 'lsqr') then
                     cosp = cos(lat(i,j))
                     dx_spherical = real(radius,real_kind) * cosp * dlon
                     dy_spherical = real(radius,real_kind) * dlat
@@ -1242,15 +1292,14 @@ contains
                 call VecSetValue(self%y_local, q, dble(row_scale*scale_length*u_c(i,j)), INSERT_VALUES, ierr)
             end do
             do q=0,n_v-1
-                if (trim(adjustl(config%domain_type)) == 'global') then
-                    i = mod(q,nx)+1
-                else
-                    i = mod(q,nx-2)+1
+                i = mod(q,nx)+1
+                j = q/nx+1
+                if (.not. periodic) then
+                    if (.not. (wet(i,j) .and. wet(i,j+1))) cycle
                 endif
-                j = q/v_stride+1
                 row = n_u+q
                 row_scale = 1.0_real_kind
-                if (trim(adjustl(config%solver_type)) == 'lsqr') then
+                if (periodic .and. config%solver_type == 'lsqr') then
                     cosp = cos(0.5_real_kind*(lat(i,j) + lat(i,j+1)))
                     dx_spherical = real(radius,real_kind) * cosp * dlon
                     dy_spherical = real(radius,real_kind) * dlat

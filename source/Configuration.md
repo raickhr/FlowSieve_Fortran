@@ -10,6 +10,7 @@ Start with the closest working file:
 | --- | --- |
 | Global collocated 10 m winds, LSQR, orders 4/4 | `tests/ERA5_U10_helmholtz_decomp_test/flowsieve.in` |
 | Global staggered analytical winds, LSQR | `tests/analytical_vel_Helmholtz_decomp_test/production/flowsieve.in` |
+| Regional ROMS RHO-point currents, zero extension and masked output | `tests/ROMS_Agrid_test/flowsieve.in` |
 | Mixed scalar and vector list syntax, not a bundled regional case | `tests/flowsieve.in` |
 
 ## How the file is read
@@ -50,15 +51,18 @@ into the case directory. File names are case-sensitive; note ERA5's
 | `longitude_v_name`, `latitude_v_name` | `'longitude_v'`, `'latitude_v'` | Stored V-coordinate labels, with the same limitation. |
 
 The reader accepts 1-D axes or 2-D coordinate arrays. This does not make
-the solver a general curvilinear solver. The tested Helmholtz matrix assumes
+the solver a general curvilinear solver. The global Helmholtz matrix assumes
 a regular latitude–longitude globe, with periodic longitude and two pole
 rows. Do not duplicate the seam longitude. The reader normalizes descending
 latitude for the solve and restores input order for decomposition output.
 
-**Regional and coastal limits:** some transfers have open-edge and mask
-fallbacks, but the production matrix still assembles global wrap and pole
-equations. Setting `'regional'` does not supply a regional boundary-value
-problem. The current input path initializes the mask to all wet.
+**Regional and coastal limits:** use `grid_type='A'`, `domain_type='regional'`
+and `solver_type='lsqr'` on a regular, nonpolar longitude–latitude patch.
+Use a single level (factor 1) for the masked ROMS test. All horizontal
+velocity components, records and depths must share one wet mask. The
+first X component defines it from `_FillValue`, nonfinite values and
+magnitudes above `1d20`; zero speed alone is not land. See
+[regional boundaries](About-this-code.md).
 
 ## 3. `&fieldCounts`
 
@@ -71,7 +75,7 @@ lists apply to every file.
 | `num_of_scalar2D_fields_to_read` | Horizontal scalar fields such as sea surface height. |
 | `num_of_scalar3D_fields_to_read` | Scalar fields with vertical levels, such as temperature. |
 | `num_of_vector2D_fields_to_read` | Horizontal **pairs**. One u field and one v field count as one vector. |
-| `num_of_vector3D_fields_to_read` | **Triples** of X, Y and Z components. The horizontal pair is decomposed independently at each level. |
+| `num_of_vector3D_fields_to_read` | Horizontal pairs at multiple depths, optionally accompanied by Z for decomposition. Each level is solved independently. |
 
 ## 4. `&coordinates`
 
@@ -164,7 +168,9 @@ if there is no 2-D vector, can override `&grid`. For A grids the reader
 uses the X component's x and y names. For C grids it uses the Y component's
 x name and the X component's y name. A blank entry retains the original
 grid name. Other component metadata does not create independent grids.
-Leave z names blank for 2-D data.
+Leave z names blank for 2-D data. For a horizontal decomposition with
+`do_filtering=.false.`, set `list_vector3DZ_fieldsNames=''` if the file
+does not contain vertical velocity. Keep the X and Y vertical coordinate.
 
 ## 13. `&coarseFactorList`
 
@@ -197,16 +203,19 @@ defaults are suitable.
 | Vector 3-D Y | `vector3DY_fill_method` | `vector3DY_fill_value` |
 | Vector 3-D Z | `vector3DZ_fill_method` | `vector3DZ_fill_value` |
 
-- `'harmonic'` or `'laplacian'`: relax masked points using four neighbors,
-  keeping wet values fixed.
+- `'harmonic'` or `'laplacian'`: initialize land to the component's fill value.
+  Perform `num_iti_laplace_smooth` simultaneous averaging sweeps with wet
+  values fixed. Only in-domain neighbors count at regional edges.
 - `'nearest'`: propagate known neighbor values into masked points.
-- `'constant'`, `'value'` or `'zero'`: assign the configured value at masked
-  points. For a zero fill, explicitly use `0d0`.
+- `'constant'` or `'value'`: assign the configured value, e.g. `0d0`.
+- `'zero'`: force zero regardless of the configured value.
 
 The reader replaces magnitudes above `1d20` with zero. When filling is
 enabled, nonfinite values are also zeroed before applying the mask rules.
-A missing value alone does not set a land mask. These methods do not
-establish a no-flow boundary condition.
+The regional A-grid decomposition derives its mask before this replacement.
+Enabling filling includes land in the interpolation stencils and LSQR
+equations. It does not establish a no-flow boundary condition. Output
+land points use the NetCDF missing value, not the interpolation value.
 
 ## Complete ERA5 example
 

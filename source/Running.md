@@ -1,8 +1,8 @@
 # Run FlowSieve
 
 Start at the repository root after [building the executable](Building-this-code.md).
-The analytical case generates its own input. The ERA5 case needs a local
-NetCDF file. Neither production launcher compiles the solver.
+The analytical case generates its own input. ERA5 and ROMS need local
+NetCDF files. The launchers do not compile the solver.
 
 ## Prepare the runtime
 
@@ -23,9 +23,9 @@ dependencies once without changing the parent shell's MPI paths:
 
 If needed, create the environment after initializing Conda, for example
 `conda create -n mpiNetCDF -c conda-forge python numpy netcdf4 matplotlib cmocean libnetcdf`.
-ERA5 needs the `ncdump` executable as well as the Python NetCDF package.
+ERA5 and ROMS need the `ncdump` executable as well as the Python NetCDF package.
 
-Both production launchers activate Conda for preparation, deactivate
+The production launchers activate Conda for preparation, deactivate
 **twice** by default (the test environment and its base layer), run MPI,
 and reactivate Conda for diagnostics. To pin the launcher before Conda
 modifies the path and use one thread per rank on Kumo:
@@ -150,6 +150,34 @@ set -o pipefail
 TEST_DIR="$case_dir" MPI_NPROCS=18 "$era/run_test.sh" 2>&1 | tee "$case_dir/flowsieve_mpi.out"
 ```
 
+## ROMS test: regional ocean currents
+
+Place the single-record file in `tests/ROMS_Agrid_test/INPUT/ROMS_test.nc`.
+From the repository root, after the Intel build and environment setup:
+
+```bash
+MPI_NPROCS=18 ./tests/ROMS_Agrid_test/run_test.sh
+```
+
+This fixture has rectilinear 2-D `lon_rho` and `lat_rho` coordinates. The
+test decomposes `ubar_eastward/vbar_northward` and `u_eastward/v_northward`
+at the single `s_rho` level. The test uses the native grid, filling land
+with zero for all four input components **before** interpolation. To test
+harmonic extension, keep `do_land_fill=.true.` and change the four
+horizontal velocity methods in `&fillList` from `'constant'` to `'harmonic'`.
+The default test uses 10 sweeps when harmonic filling is selected.
+The [regional boundary convention](About-this-code.md)
+differs from ERA5. This is not a test of rotated or general curvilinear grids.
+
+The launcher saves `ROMS_test.ncdump.txt`, `flowsieve_mpi.out`,
+`OUTPUT/ROMS_test_phi_psi_time001.nc`, its header, `OUTPUT/diagnostics.txt`
+and two maps per pair in `plots/`. The checks compare time, depth, coordinates
+and masks to the input. RMS errors are area-weighted over wet cells.
+Divergence and curl use only fully wet stencils without wrapping longitude.
+Land is missing in the output potentials and velocities. To filter the
+original extended potentials, run decomposition and filtering together:
+a separate reload has only the saved wet potentials and zeros on land.
+
 ## Run the executable directly
 
 For other data, copy the closest example, edit the paths and variable names
@@ -179,10 +207,10 @@ driver **reads** matching decomposition files from `OutputPath`.
 
 | Variable | Meaning and default |
 | --- | --- |
-| `MPI_NPROCS` | MPI ranks; default `1` in both production scripts. |
+| `MPI_NPROCS` | MPI ranks; default `1` in the production scripts. |
 | `MPIEXEC`, `MPIEXEC_PATH` | Launcher name (default `mpirun`) or an explicit executable path, which takes precedence. |
 | `FLOWSEIVE_EXE` | Absolute path to an alternative executable. The spelling matches the scripts. |
-| `TEST_DIR` | Alternate case directory containing `flowsieve.in` and, for ERA5, `INPUT/ERA5_test.nc`. Use an absolute path. |
+| `TEST_DIR` | Alternate case directory containing `flowsieve.in` and the appropriate `INPUT/ERA5_test.nc` or `INPUT/ROMS_test.nc` for external data. Use an absolute path. |
 | `CONDA_INIT_SCRIPT`, `CONDA_ENV` | Initialization script (default `$HOME/runConda.sh` if present) and environment (default `mpiNetCDF`). |
 | `CONDA_DEACTIVATE_COUNT` | Layers to exit before MPI. Default `2`; use `1` for a single active layer. |
 | `PYTHON` | Python command, default `python` in the activated environment. |
