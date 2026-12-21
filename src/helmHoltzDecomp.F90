@@ -1182,14 +1182,13 @@ contains
         integer, intent(in) :: nx,ny,factors(:)
         logical, intent(in) :: regional
         integer :: l,n,fx,fy,cx,cy,f
-        integer :: comms(size(factors))
         n=size(factors)
         if (factors(n) /= 1 .or. any(factors(:n-1) <= factors(2:))) &
             error stop 'mg needs decreasing coarse factors ending in 1'
-        comms=PETSC_COMM_WORLD
         call PCSetType(pc_mg,PCMG,ierr)
         if (ierr /= 0) error stop 'PCMG unavailable'
-        call PCMGSetLevels(pc_mg,n,comms,ierr)
+        ! Use the preconditioner's communicator on every level.
+        call PCMGSetLevels(pc_mg,n,PETSC_NULL_MPI_COMM,ierr)
         if (ierr /= 0) error stop 'MG level creation failed'
         call PCMGSetGalerkin(pc_mg,PC_MG_GALERKIN_BOTH,ierr)
         if (ierr /= 0) error stop 'MG Galerkin setup failed'
@@ -1771,7 +1770,7 @@ contains
         max_iter = int(maxIter, kind=kind(max_iter))
 
         ! Only nested iteration starts from an interpolated coarse solution.
-        call KSPSetInitialGuessNonzero(self%ksp, config%solver_type /= 'mg', ierr)
+        call KSPSetInitialGuessNonzero(self%ksp, merge(PETSC_TRUE, PETSC_FALSE, config%solver_type /= 'mg'), ierr)
         if (ierr /= 0) error stop "KSPSetInitialGuessNonzero failed"
 
         call KSPSetTolerances( &
