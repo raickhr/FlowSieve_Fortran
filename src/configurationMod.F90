@@ -63,7 +63,8 @@ module configurationMod
             integer :: max_iterations   ! for helmholtz decomp
             real(kind=real_kind) :: abs_tol, rel_tol, div_tol
             real(kind=real_kind) :: regularization ! lambda: CG diagonal shift or LSQR penalty rows
-            character(len=16) :: discretization ! native_a, native_c or interpolated_c after resolving auto
+            character(len=16) :: discretization ! native_a, native_c, interpolated_c or finite_volume
+            character(len=4) :: output_grid
             character(len=16) :: solver_type ! mg (default), cg_gamg or lsqr
             real(kind=real_kind) :: pole_constraint_weight ! LSQR/MG pole and gauge row multiplier
             integer :: coarse_interpolation_order, velocity_interpolation_order ! potentials and A-grid winds
@@ -143,7 +144,8 @@ module configurationMod
             integer :: max_iterations ! maximum iterations for Helmholtz decomposition
             real(kind=real_kind) :: abs_tol, rel_tol, div_tol ! div_tol is retained for namelist compatibility
             real(kind=real_kind) :: regularization ! zero disables the potential penalty
-            character(len=16) :: discretization ! native_a, native_c or interpolated_c after resolving auto
+            character(len=16) :: discretization ! native_a, native_c, interpolated_c or finite_volume
+            character(len=4) :: output_grid
             character(len=16) :: solver_type ! mg (default), cg_gamg or lsqr
             real(kind=real_kind) :: pole_constraint_weight
             integer :: coarse_interpolation_order, velocity_interpolation_order
@@ -183,7 +185,7 @@ module configurationMod
 
             namelist /solver/ &
                     & ncoarse_levels, max_iterations, abs_tol, rel_tol, div_tol, regularization, solver_type, discretization, &
-                    & pole_constraint_weight, coarse_interpolation_order, velocity_interpolation_order
+                    & pole_constraint_weight, coarse_interpolation_order, velocity_interpolation_order, output_grid
 
             namelist /runtime/ &
                     & nfilter, num_iti_laplace_smooth
@@ -241,6 +243,7 @@ module configurationMod
             ! MG uses the configured factors for corrections within one CG solve.
             ! Single-level cases must select lsqr or cg_gamg explicitly.
             discretization = 'auto'
+            output_grid = 'auto'
             solver_type = 'mg'
             pole_constraint_weight = 1.0_real_kind
             coarse_interpolation_order = 2
@@ -274,10 +277,21 @@ module configurationMod
                 if (grid_type /= 'C') error stop 'native_c requires grid_type C'
             case ('interpolated_c','native_a')
                 if (grid_type == 'C') error stop 'A-grid discretization requires collocated velocities'
+            case ('finite_volume')
+                if (domain_type /= 'regional' .or. grid_type == 'C') &
+                    error stop 'finite_volume requires regional A-grid velocities'
             case default
-                error stop 'discretization must be auto, native_a, native_c or interpolated_c'
+                error stop 'discretization must be auto, native_a, native_c, interpolated_c or finite_volume'
             end select
             write(*,'(A50,A)') 'discretization :', trim(discretization)
+            if (output_grid == 'auto') output_grid = merge('C','A',grid_type == 'C')
+            if (discretization == 'finite_volume') then
+                if (.not. any(output_grid == ['A   ','C   ','both'])) error stop 'output_grid must be auto, A, C or both'
+                if (.not. do_helmholtz .and. output_grid == 'C') error stop 'Reload requires an A-grid potential file'
+            else if (output_grid /= merge('C','A',grid_type == 'C')) then
+                error stop 'Changing the output grid requires finite_volume'
+            endif
+            write(*,'(A50,A)') 'output_grid :', trim(output_grid)
             if (do_helmholtz .and. trim(adjustl(solver_type)) == 'mg') then
                 if (ncoarse_levels < 2) error stop 'mg needs at least two levels'
                 if (regularization < 0) error stop 'mg needs nonnegative regularization'
@@ -365,6 +379,7 @@ module configurationMod
             self%div_tol = div_tol
             self%regularization = regularization
             self%discretization = discretization
+            self%output_grid = output_grid
             self%solver_type = trim(adjustl(solver_type))
             self%pole_constraint_weight = pole_constraint_weight
             self%coarse_interpolation_order = coarse_interpolation_order
@@ -748,6 +763,7 @@ module configurationMod
             call MPI_BCAST(config%div_tol, 1, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
             call MPI_BCAST(config%regularization, 1, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
             call MPI_BCAST(config%discretization, 16, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
+            call MPI_BCAST(config%output_grid, 4, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
             call MPI_BCAST(config%solver_type, 16, MPI_CHARACTER, MASTER, MPI_COMM_WORLD, ierr)
             call MPI_BCAST(config%pole_constraint_weight, 1, MPI_DOUBLE_PRECISION, MASTER, MPI_COMM_WORLD, ierr)
             call MPI_BCAST(config%coarse_interpolation_order, 1, MPI_INTEGER, MASTER, MPI_COMM_WORLD, ierr)

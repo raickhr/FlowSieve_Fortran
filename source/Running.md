@@ -217,6 +217,42 @@ Land is missing in the output potentials and velocities. To filter the
 original extended potentials, run decomposition and filtering together:
 a separate reload has only the saved wet potentials and zeros on land.
 
+### Regional finite-volume comparison
+
+Run `./tests/ROMS_Agrid_test/run_test.sh --finite-volume` to use the same
+fixture and solver settings in a separate `tests/ROMS_Agrid_test/finite_volume/`
+directory. This selects `discretization='finite_volume'` and leaves the
+native run untouched. It uses the regional C-face boundary convention.
+
+For each face, let d be the normal center spacing and L the face length.
+The gradient uses potential differences divided by d; the rotated gradient
+uses corner differences divided by L. Multiplying both sides of each velocity
+row by √(d L) makes the normal equations sum outward fluxes (L times
+velocity) at centers and circulations (d times velocity) around dual cells.
+North-face lengths use the cosine of the midpoint latitude.
+
+The comparison requests both output grids. For a production run, set these
+entries in the `&solver` namelist:
+
+```fortran
+discretization = 'finite_volume'
+output_grid = 'both'  ! 'A' for centers only (default for A input), 'C' for faces only
+```
+
+The usual `*_phi_psi_time001.nc` holds RHO velocities. The additional
+`*_phi_psi_c_time001.nc` holds φ at RHO points, ψ at corners, and
+`input_`, `curlFree_` and `divFree_` velocities on the U and V faces.
+The rectilinear axes `lon_u` and `lat_v` are midpoints of the original
+longitude and latitude axes. A face needs two wet neighbors; a corner
+needs four. In-run filtering still uses the in-memory potentials and
+produces centered fields. Use A or both to retain a file for later reload.
+
+The `face_` diagnostics read the C file directly. They compare reconstruction
+with the stored face inputs and, for order 2, check those inputs against
+two-point averages of the original currents. Other diagnostics use the saved
+RHO velocities. Averaging to faces and back smooths the original currents;
+neither exact reconstruction nor the face identities are guaranteed at RHO points.
+
 ## Run the executable directly
 
 For other data, copy the closest example, edit the paths and variable names

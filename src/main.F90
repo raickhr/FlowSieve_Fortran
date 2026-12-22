@@ -124,14 +124,21 @@ program main
 
                 if (taskid == 0 ) then
                     t_phase = MPI_Wtime()
-                    WRITE(writefilename, "(A13,I0.3,A3)") "_phi_psi_time", time_index, ".nc"
-                    call makeFileName(config%list_filenames(file_index), writefilename)
-                    ! Write in input order, then restore ascending latitude for filtering.
-                    if (latitude_reversed) call reverse_helmholtz_output_latitude()
-                    call writeUnfiltHelmHoltzDeompFields( trim(adjustl(config%OutputPath))//'/'//writefilename, &
-                    &   trim(adjustl(config%x_dim_name)), trim(adjustl(config%y_dim_name)), &
-                    &   trim(adjustl(config%vertdim_name)), trim(adjustl(config%timevar_name)))
-                    if (latitude_reversed) call reverse_helmholtz_output_latitude()
+                    if (config%discretization == 'finite_volume' .and. config%output_grid /= 'A') then
+                        write(writefilename, '(A,I0.3,A)') "_phi_psi_c_time", time_index, ".nc"
+                        call makeFileName(config%list_filenames(file_index), writefilename)
+                        call write_fv_cgrid(trim(config%OutputPath)//'/'//trim(writefilename))
+                    endif
+                    if (config%discretization /= 'finite_volume' .or. config%output_grid /= 'C') then
+                        WRITE(writefilename, "(A13,I0.3,A3)") "_phi_psi_time", time_index, ".nc"
+                        call makeFileName(config%list_filenames(file_index), writefilename)
+                        ! Write in input order, then restore ascending latitude for filtering.
+                        if (latitude_reversed) call reverse_helmholtz_output_latitude()
+                        call writeUnfiltHelmHoltzDeompFields(trim(config%OutputPath)//'/'//writefilename, &
+                            trim(config%x_dim_name), trim(config%y_dim_name), &
+                            trim(config%vertdim_name), trim(config%timevar_name))
+                        if (latitude_reversed) call reverse_helmholtz_output_latitude()
+                    endif
                     if (config%verbose) write(*,'(A,F10.3,A)') 'PROFILE Helmholtz output: ', MPI_Wtime()-t_phase, ' s'
                 end if
             else

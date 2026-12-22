@@ -1,3 +1,4 @@
+/finite_volume/
 /flowsieve_mpi.out
 /OUTPUT/diagnostics.txt
 /OUTPUT/ROMS_output.ncdump.txt

@@ -119,12 +119,13 @@ time and level metadata. Turning both off still invokes the reload path.
 | `abs_tol` | real, set | Absolute convergence tolerance passed to PETSc. |
 | `rel_tol` | real, set | Relative solver tolerance. It is not the relative reconstruction error of the wind. |
 | `div_tol` | real, set | Read for compatibility. The current solve sets PETSc's residual-growth threshold to `1d8` instead. This is unrelated to physical divergence. |
-| `discretization` | string, `'auto'` | `'native_c'` takes C-grid faces; `'interpolated_c'` transfers A-grid winds to faces and back; `'native_a'` solves directly at A-grid locations. Auto preserves the old behavior: native C for C input, interpolated C otherwise. Masked native A requires land fill. |
+| `discretization` | string, `'auto'` | `'native_c'` takes C-grid faces; `'interpolated_c'` transfers A-grid winds to faces and back; `'native_a'` solves directly at A-grid locations. `'finite_volume'` uses face-weighted flux and circulation balances for regional A-grid input. Auto selects native C for C input, interpolated C otherwise. Masked native A requires land fill. |
+| `output_grid` | string, `'auto'` | Unfiltered Helmholtz output. Auto keeps the input layout. For regional `'finite_volume'` choose `'A'` (centers), `'C'` (staggered faces), or `'both'` (separate files). Other discretizations retain their input grid. |
 | `solver_type` | string, `'mg'` | `'lsqr'` solves a row-scaled rectangular problem. `'cg_gamg'` solves normal equations using CG with GAMG preconditioning. `'mg'` uses CG with geometric V-cycles on the normal equations of the LSQR operator. |
 | `regularization` | real, `0d0` | Zero disables the penalty. Positive λ adds a diagonal shift λ to the CG normal matrix, or rows scaled by √λ with zero targets for LSQR. |
 | `pole_constraint_weight` | real, `1d0` | LSQR and MG multiplier on the pole-consistency and gauge equations, not the velocity rows. Keep positive to retain both constraints. |
 | `coarse_interpolation_order` | integer, `2` | Nested initial guesses only (MG uses bilinear corrections): `2` for linear or `4` for four-point Lagrange interpolation along each axis. |
-| `velocity_interpolation_order` | integer, `2` | Only `'interpolated_c'`: centered Lagrange midpoints of order `2`, `4`, `6` or `8`. Drops by two orders at a time near open edges or missing samples. Both native methods bypass it. |
+| `velocity_interpolation_order` | integer, `2` | For `'interpolated_c'` and `'finite_volume'`: centered Lagrange midpoints of order `2`, `4`, `6` or `8`. Drops by two orders at a time near open edges or missing samples. Both native methods bypass it. |
 
 Omitting `solver_type` selects CG with geometric multigrid (`'mg'`), which
 requires at least two levels. For a single level, explicitly select

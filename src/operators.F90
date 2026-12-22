@@ -5,6 +5,10 @@ module operators
     use configurationMod
     implicit none
 
+    type :: fv_face
+        real(real_kind) :: distance, length, weight
+    end type
+
     contains
 
     subroutine fromFaceCenterToEdge(phi, leftEdgePhi, rightEdgePhi, bottomEdgePhi, topEdgePhi)
@@ -574,21 +578,48 @@ module operators
         end do
     end subroutine
 
-    subroutine getPolTorVelFD(psi, phi, centerDX, centerDy, lat, targetU, targetV, polUvel, torUvel, polVvel, torVvel, active)
-        ! Apply the same velocity operator used by the solve. Only interpolated_c returns face values to centers.
+    pure function regional_fv_face(latitude, dx, j, east) result(face)
+        ! Normal center distance and tangential face length on a regional lon/lat grid.
+        ! Extend the first/last latitude spacing by half a cell at open ends.
+        real(real_kind), intent(in) :: latitude(:), dx
+        integer, intent(in) :: j
+        logical, intent(in) :: east
+        type(fv_face) :: face
+        integer :: lo, hi
+
+        if (east) then
+            lo = max(1,j-1)
+            hi = min(size(latitude),j+1)
+            face%distance = dx
+            face%length = radius*(latitude(hi)-latitude(lo))/(hi-lo)
+        else
+            face%distance = radius*(latitude(j+1)-latitude(j))
+            face%length = dx*cos(0.5_real_kind*(latitude(j)+latitude(j+1)))/cos(latitude(j))
+        endif
+        ! Squared row weight gives integrated flux and circulation in A^T b.
+        face%weight = sqrt(face%distance*face%length)
+    end function regional_fv_face
+
+    subroutine getPolTorVelFD(psi, phi, centerDX, centerDy, lat, targetU, targetV, polUvel, torUvel, polVvel, torVvel, &
+                              active, return_faces)
+        ! Apply the same velocity operator used by the solve, then return A-grid data to centers.
         use interpolation, only: midpoints
         real(real_kind), intent(in) :: psi(:,:), phi(:,:), centerDX(:,:), centerDy(:,:), lat(:,:), targetU(:,:), targetV(:,:)
         logical, intent(in) :: active(:,:)
+        logical, optional, intent(in) :: return_faces
         real(real_kind), intent(out) :: polUvel(:,:), torUvel(:,:), polVvel(:,:), torVvel(:,:)
         real(real_kind), allocatable :: cpol_u(:,:), ctor_u(:,:), cpol_v(:,:), ctor_v(:,:)
         logical, allocatable :: wet_face(:)
-        logical :: periodic
+        logical :: periodic, faces
         integer :: nx, ny, i, j, ip, im, nu, order
         real(real_kind) :: dx_face, dy_face, dlon, dlat
+        type(fv_face) :: face
 
         nx = size(phi,1)
         ny = size(phi,2)
         periodic = config%domain_type == 'global'
+        faces = config%grid_type == 'C'
+        if (present(return_faces)) faces = return_faces
         order = config%velocity_interpolation_order
         nu = merge(nx,nx-1,periodic)
         dlon = 2*acos(-1.0_real_kind)/nx
@@ -621,6 +652,11 @@ module operators
                     if (.not. active(i,j) .or. .not. active(ip,j)) cycle
                     dx_face = centerDX(i,j)
                     dy_face = centerDy(i,j)
+                    if (config%discretization == 'finite_volume') then
+                        face = regional_fv_face(lat(i,:),centerDX(i,j),j,.true.)
+                        dx_face = face%distance
+                        dy_face = face%length
+                    endif
                 endif
                 cpol_u(i,j) = -(phi(ip,j)-phi(i,j))/dx_face
                 ! Outside the regional patch psi is zero, not periodic.
@@ -637,6 +673,11 @@ module operators
                     if (.not. active(i,j) .or. .not. active(i,j+1)) cycle
                     dx_face = 0.5_real_kind*(centerDX(i,j)+centerDX(i,j+1))
                     dy_face = 0.5_real_kind*(centerDy(i,j)+centerDy(i,j+1))
+                    if (config%discretization == 'finite_volume') then
+                        face = regional_fv_face(lat(i,:),centerDX(i,j),j,.false.)
+                        dx_face = face%length
+                        dy_face = face%distance
+                    endif
                 endif
                 cpol_v(i,j) = -(phi(i,j+1)-phi(i,j))/dy_face
                 if (.not. periodic .and. i == 1) then
@@ -652,7 +693,7 @@ module operators
         torUvel = 0
         polVvel = 0
         torVvel = 0
-        if (config%grid_type == 'C') then
+        if (faces) then
             polUvel(:nu,:) = cpol_u
             torUvel(:nu,:) = ctor_u
             polVvel(:,:ny-1) = cpol_v

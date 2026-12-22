@@ -431,7 +431,7 @@ module multiGridHelmHoltz
                                     psi2D_fields(:,:, counter), &
                                     max_Iter, rel_Tol, abs_Tol, div_Tol)
 
-                if (taskid == 0) then
+                if (taskid == 0 .and. .not. (config%discretization == 'finite_volume' .and. config%output_grid == 'C')) then
                     call getPolTorVelFD(psi2D_fields(:,:, counter), phi2D_fields(:,:, counter), grid_dx, grid_dy, grid_lat,  &
                                         vector2DX_fields(:, :, counter), vector2DY_fields(:, :, counter), &
                                         vector2DX_phi_fields(:, :, counter), vector2DX_psi_fields(:, :, counter), &
@@ -455,7 +455,7 @@ module multiGridHelmHoltz
                                         psi3D_fields(:,:,z_counter, counter), &
                                         max_Iter, rel_Tol, abs_Tol, div_Tol)
 
-                    if (taskid == 0) then
+                    if (taskid == 0 .and. .not. (config%discretization == 'finite_volume' .and. config%output_grid == 'C')) then
                         call getPolTorVelFD(psi3D_fields(:,:,z_counter, counter), &
                                             phi3D_fields(:,:,z_counter, counter), grid_dx, grid_dy, grid_lat, &
                                             vector3DX_fields(:, :, z_counter, counter), vector3DY_fields(:, :, z_counter, counter), &

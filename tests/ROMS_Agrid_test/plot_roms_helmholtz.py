@@ -33,6 +33,11 @@ def derivatives(u, v, lat, dlon):
     """
     uf = (u[:, 1:] + u[:, :-1]) / 2
     vf = (v[1:] + v[:-1]) / 2
+    return face_derivatives(uf, vf, lat, dlon)
+
+
+def face_derivatives(uf, vf, lat, dlon):
+    """Apply the integral balances directly to the two staggered face arrays."""
     mid = (lat[1:] + lat[:-1]) / 2
     area = RADIUS**2 * dlon * np.diff(np.sin(mid), axis=0)
     dual = RADIUS**2 * dlon * np.diff(np.sin(lat), axis=0)
@@ -41,6 +46,47 @@ def derivatives(u, v, lat, dlon):
     curl = (np.diff(vf, axis=1) * RADIUS * np.diff(lat, axis=0)
             - RADIUS * dlon * np.diff(uf * np.cos(lat), axis=0)) / dual
     return div, curl, area, dual
+
+
+def check_fv_faces(src, dst, names, tag):
+    """Compare saved C faces with the transferred input, without a round trip to RHO."""
+    x, y = src["lon_rho"][0, :].data, src["lat_rho"][:, 0].data
+    lat = np.deg2rad(y[:, None])
+    dlon = np.deg2rad((x[-1] - x[0]) / (len(x) - 1))
+    mid = (lat[:-1] + lat[1:]) / 2
+    wet = dst["wet_mask"][:].data == 1
+    wu = wet[:, :-1] & wet[:, 1:]
+    wv = wet[:-1] & wet[1:]
+    for name, axis in [("lon_rho", x), ("lat_rho", y), ("lon_u", (x[:-1]+x[1:])/2),
+                       ("lat_v", (y[:-1]+y[1:])/2)]:
+        np.testing.assert_allclose(dst[name][:], axis, rtol=0, atol=1e-10)
+
+    def read(name, mask):
+        a = dst[name][0].squeeze()
+        np.testing.assert_array_equal(~np.ma.getmaskarray(a), mask)
+        if not np.isfinite(a.data[mask]).all():
+            raise ValueError(f"Nonfinite wet values: {name}")
+        return a.filled(np.nan)
+
+    read("phi_" + "_".join(names), wet)
+    read("psi_" + "_".join(names), wu[:-1] & wu[1:])
+    u, v = (read("input_" + k, mask) for k, mask in zip(names, (wu, wv)))
+    cu, cv = (read("curlFree_" + k, mask) for k, mask in zip(names, (wu, wv)))
+    du, dv = (read("divFree_" + k, mask) for k, mask in zip(names, (wu, wv)))
+    if dst.velocity_interpolation_order == 2:
+        a, b = (src[k][0].squeeze().astype(float).filled(np.nan) for k in names)
+        np.testing.assert_allclose(u, (a[:, :-1] + a[:, 1:]) / 2)
+        np.testing.assert_allclose(v, (b[:-1] + b[1:]) / 2)
+    div, _, area, _ = face_derivatives(du, dv, lat, dlon)
+    _, curl, _, dual = face_derivatives(cu, cv, lat, dlon)
+    height = np.gradient(lat, axis=0)
+    for label, field, weight in [
+        ("divFree_divergence_s-1", div, area), ("curlFree_curl_s-1", curl, dual),
+        ("u_error_m_s", cu + du - u, np.cos(lat)*height),
+        ("v_error_m_s", cv + dv - v, np.cos(mid)*np.diff(lat, axis=0)),
+    ]:
+        rms, peak = stats(field, weight)
+        print(f"{tag}.face_{label} rms={rms:.8e} max={peak:.8e}")
 
 
 def diagnose(src, dst, names, tag, title, plot_dir):
@@ -109,6 +155,12 @@ def main():
     parser.add_argument("--plot-dir", type=Path, help="Omit to print metrics only.")
     args = parser.parse_args()
     with Dataset(args.input) as src, Dataset(args.output) as dst:
+        if getattr(dst, "output_grid", "") == "C":
+            for coord in ("s_rho", "ocean_time"):
+                np.testing.assert_allclose(dst[coord][:], src[coord][:], rtol=0, atol=1e-10)
+            check_fv_faces(src, dst, ("ubar_eastward", "vbar_northward"), "barotropic")
+            check_fv_faces(src, dst, ("u_eastward", "v_northward"), "sigma")
+            return
         for coord in ("lon_rho", "lat_rho", "s_rho", "ocean_time"):
             np.testing.assert_allclose(dst[coord][:], src[coord][:], rtol=0, atol=1e-10)
         diagnose(src, dst, ("ubar_eastward", "vbar_northward"), "barotropic",

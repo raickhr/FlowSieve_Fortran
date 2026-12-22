@@ -882,6 +882,153 @@ module read_write
     
     end subroutine
 
+    subroutine write_fv_cgrid(filename)
+        ! Regional rectilinear grid. Keep the internal south-to-north layout
+        ! until each slice is packed: corners and V have one fewer latitude.
+        use operators, only: getPolTorVelFD
+        use interpolation, only: midpoints
+        character(*), intent(in) :: filename
+        integer :: nc, tdim, zdim, tid, zid, maskid, k, level, order
+        integer :: xd(2), yd(2), xid(2), yid(2), ids(8,num_vector2D_fields+num_vector3D_fields)
+        integer :: first, last, stride
+        real(real_kind) :: factor
+        real(real_kind), allocatable :: x(:), y(:), cu(:,:), cv(:,:), du(:,:), dv(:,:), work(:,:)
+        logical, allocatable :: wet(:,:), wet_u(:,:), wet_v(:,:), wet_psi(:,:)
+        integer, allocatable :: mask(:,:)
+        character(len=varname_len) :: xn(2), yn(2)
+
+        order = config%velocity_interpolation_order
+        xn(1) = config%longitude_name
+        yn(1) = config%latitude_name
+        xn(2) = 'lon_u'
+        yn(2) = 'lat_v'
+        call check(nf90_create(filename, nf90_clobber, nc))
+        call check(nf90_put_att(nc,nf90_global,'discretization','finite_volume'))
+        call check(nf90_put_att(nc,nf90_global,'output_grid','C'))
+        call check(nf90_put_att(nc,nf90_global,'velocity_interpolation_order',order))
+        call axis(timevar_name,1,timevar_units,tdim,tid)
+        call check(nf90_put_att(nc,tid,'calendar',trim(timevar_calendar)))
+        if (num_vector3D_fields > 0) call axis(vertdim_name,nzu,'',zdim,zid)
+        do k=1,2
+            call axis(xn(k),nxu+1-k,config%longitude_units_attr,xd(k),xid(k))
+            call axis(yn(k),nyu+1-k,config%latitude_units_attr,yd(k),yid(k))
+        end do
+        call check(nf90_def_var(nc,'wet_mask',nf90_int,[xd(1),yd(1)],maskid))
+        do k=1,num_vector2D_fields
+            call define_pair(ids(:,k),vector2DX_fields_info(k),vector2DY_fields_info(k),[tdim])
+        end do
+        do k=1,num_vector3D_fields
+            call define_pair(ids(:,num_vector2D_fields+k),vector3DX_fields_info(k),vector3DY_fields_info(k),[zdim,tdim])
+        end do
+        call check(nf90_enddef(nc))
+        call check(nf90_put_var(nc,tid,timevar_val))
+        if (num_vector3D_fields > 0) call check(nf90_put_var(nc,zid,vertDim_vals))
+        first = merge(nyu,1,latitude_reversed)
+        last = merge(1,nyu,latitude_reversed)
+        stride = merge(-1,1,latitude_reversed)
+        factor = merge(180.0_real_kind/acos(-1.0_real_kind),1.0_real_kind,config%coordinate_units=='degrees')
+        x = grid_lon(:,1)*factor
+        y = grid_lat(1,first:last:stride)*factor
+        call check(nf90_put_var(nc,xid(1),x))
+        call check(nf90_put_var(nc,yid(1),y))
+        call check(nf90_put_var(nc,xid(2),0.5_real_kind*(x(:nxu-1)+x(2:))))
+        call check(nf90_put_var(nc,yid(2),0.5_real_kind*(y(:nyu-1)+y(2:))))
+        wet = grid_mask > 0
+        wet_u = wet(:nxu-1,:) .and. wet(2:,:)
+        wet_v = wet(:,:nyu-1) .and. wet(:,2:)
+        wet_psi = wet_u(:,:nyu-1) .and. wet_u(:,2:)
+        allocate(mask(nxu,nyu))
+        mask = merge(1,0,wet(:,first:last:stride))
+        call check(nf90_put_var(nc,maskid,mask))
+        allocate(cu(nxu-1,nyu),du(nxu-1,nyu),cv(nxu,nyu-1),dv(nxu,nyu-1),work(nxu,nyu))
+        do k=1,num_vector2D_fields
+            call write_pair(ids(:,k),phi2D_fields(:,:,k),psi2D_fields(:,:,k), &
+                            vector2DX_fields(:,:,k),vector2DY_fields(:,:,k),[1])
+        end do
+        do k=1,num_vector3D_fields
+            do level=1,nzu
+                call write_pair(ids(:,num_vector2D_fields+k),phi3D_fields(:,:,level,k),psi3D_fields(:,:,level,k), &
+                                vector3DX_fields(:,:,level,k),vector3DY_fields(:,:,level,k),[level,1])
+            end do
+        end do
+        call check(nf90_close(nc))
+    contains
+        subroutine check(status)
+            integer, intent(in) :: status
+            if (status /= nf90_noerr) call handle_err(status,'writing FV C grid: '//trim(filename))
+        end subroutine
+
+        subroutine axis(name,n,units,dim,id)
+            character(*), intent(in) :: name, units
+            integer, intent(in) :: n
+            integer, intent(out) :: dim,id
+            call check(nf90_def_dim(nc,trim(name),n,dim))
+            call check(nf90_def_var(nc,trim(name),nf90_double,[dim],id))
+            if (len_trim(units)>0) call check(nf90_put_att(nc,id,'units',trim(units)))
+        end subroutine
+
+        subroutine define_pair(var,u,v,extra)
+            integer, intent(out) :: var(8)
+            type(fieldInfo), intent(in) :: u,v
+            integer, intent(in) :: extra(:)
+            character(len=:), allocatable :: pair
+            pair = trim(u%varname)//'_'//trim(v%varname)
+            call field(var(1),'phi_'//pair,trim(u%units)//'.meter',[xd(1),yd(1),extra])
+            call field(var(2),'psi_'//pair,trim(u%units)//'.meter',[xd(2),yd(2),extra])
+            call field(var(3),'curlFree_'//trim(u%varname),u%units,[xd(2),yd(1),extra])
+            call field(var(4),'curlFree_'//trim(v%varname),v%units,[xd(1),yd(2),extra])
+            call field(var(5),'divFree_'//trim(u%varname),u%units,[xd(2),yd(1),extra])
+            call field(var(6),'divFree_'//trim(v%varname),v%units,[xd(1),yd(2),extra])
+            call field(var(7),'input_'//trim(u%varname),u%units,[xd(2),yd(1),extra])
+            call field(var(8),'input_'//trim(v%varname),v%units,[xd(1),yd(2),extra])
+        end subroutine
+
+        subroutine field(id,name,units,dims)
+            integer, intent(out) :: id
+            character(*), intent(in) :: name,units
+            integer, intent(in) :: dims(:)
+            call check(nf90_def_var(nc,name,nf90_double,dims,id))
+            call check(nf90_put_att(nc,id,'units',trim(units)))
+            call check(nf90_put_att(nc,id,'_FillValue',nf90_fill_double))
+        end subroutine
+
+        subroutine write_pair(var,phi,psi,u,v,record)
+            integer, intent(in) :: var(8),record(:)
+            real(real_kind), intent(in) :: phi(:,:),psi(:,:),u(:,:),v(:,:)
+            integer :: i,j
+            call getPolTorVelFD(psi,phi,grid_dx,grid_dy,grid_lat,u,v,cu,du,cv,dv,grid_active,return_faces=.true.)
+            call put(var(1),phi,wet,record)
+            call put(var(2),psi(:nxu-1,:nyu-1),wet_psi,record)
+            call put(var(3),cu,wet_u,record)
+            call put(var(4),cv,wet_v,record)
+            call put(var(5),du,wet_u,record)
+            call put(var(6),dv,wet_v,record)
+            ! Same input transfer as the RHS, including filled neighbors.
+            do j=1,nyu
+                cu(:,j) = midpoints(u(:,j),grid_active(:,j),order,.false.)
+            end do
+            do i=1,nxu
+                cv(i,:) = midpoints(v(i,:),grid_active(i,:),order,.false.)
+            end do
+            call put(var(7),cu,wet_u,record)
+            call put(var(8),cv,wet_v,record)
+        end subroutine
+
+        subroutine put(id,values,valid,record)
+            integer, intent(in) :: id,record(:)
+            real(real_kind), intent(in) :: values(:,:)
+            logical, intent(in) :: valid(:,:)
+            integer :: i,j,m,n
+            m = size(values,1)
+            n = size(values,2)
+            do j=1,n
+                i = merge(n+1-j,j,latitude_reversed)
+                work(:m,j) = merge(values(:,i),nf90_fill_double,valid(:,i))
+            end do
+            call check(nf90_put_var(nc,id,work(:m,:n),start=[1,1,record]))
+        end subroutine
+    end subroutine write_fv_cgrid
+
     subroutine writeUnfiltHelmHoltzDeompFields(fullfilename, x_dimname, y_dimname, z_dimname, time_dimname)
         ! Write unfiltered Helmholtz potentials and their metadata.
         character(len=*) , intent(in) :: fullfilename, x_dimname, y_dimname, z_dimname, time_dimname
@@ -1133,6 +1280,12 @@ module read_write
 
         ncerr = nf90_put_att(file_id, nf90_global, 'discretization', trim(config%discretization))
         if (ncerr /= nf90_noerr) call handle_err(ncerr, 'writing Helmholtz discretization')
+        if (config%discretization == 'finite_volume') then
+            ncerr = nf90_put_att(file_id, nf90_global, 'output_grid', 'A')
+            if (ncerr /= nf90_noerr) call handle_err(ncerr, 'writing FV output grid')
+            ncerr = nf90_put_att(file_id, nf90_global, 'velocity_interpolation_order', config%velocity_interpolation_order)
+            if (ncerr /= nf90_noerr) call handle_err(ncerr, 'writing FV interpolation order')
+        endif
         call finish_output_definition(file_id, xdim_id, ydim_id, varids, latitude_reversed, dry)
 
         ! Put time, lengthscale and z co-ordinates value

@@ -970,14 +970,15 @@ contains
     !=======================================================================
     ! Distributed C-grid operator and vector assembly.
     !=======================================================================
-    subroutine regional_rows(self, nx, ny, dx, dy, wet, first, last, n_u, base_rows, scale)
+    subroutine regional_rows(self, nx, ny, dx, dy, lat, wet, first, last, n_u, base_rows, scale)
         ! Nonperiodic faces join active centers, including land when filled.
         ! Psi lives on fully active squares. Its zero extension to inactive cells
         ! and perimeter makes the rotational part tangent to those boundaries.
         ! LSQR from zero leaves unused columns and constant phi modes at zero.
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
-        real(real_kind), intent(in) :: dx(nx,ny), dy(nx,ny), scale
+        real(real_kind), intent(in) :: dx(nx,ny), dy(nx,ny), lat(nx,ny), scale
+        type(fv_face) :: face
         logical, intent(in) :: wet(nx,ny)
         PetscInt, intent(in) :: first, last, n_u, base_rows
         PetscInt :: row, q, i, j, di, dj, a, b, corner
@@ -1009,6 +1010,11 @@ contains
                 rot = -scale/(0.5_real_kind*(dx(i,j)+dx(i,j+1)))
             endif
             if (.not. (wet(i,j) .and. wet(i+di,j+dj))) cycle
+            if (config%discretization == 'finite_volume') then
+                face = regional_fv_face(lat(i,:),dx(i,j),j,row<n_u)
+                grad = face%weight/face%distance
+                rot = merge(1,-1,row<n_u)*face%weight/face%length
+            endif
             a = (j-1)*nx+i-1
             b = a+di+nx*dj
             corner = nx*ny+a
@@ -1329,7 +1335,7 @@ contains
         call MatGetOwnershipRange(self%A, first, last, ierr)
 
         if (regional.and..not.native) then
-            call regional_rows(self, nx, ny, dx, dy, wet, first, last, n_u, base_rows, scale_length)
+            call regional_rows(self, nx, ny, dx, dy, lat, wet, first, last, n_u, base_rows, scale_length)
         else
         do row = first, last-1
             if (native.and.row<n_u+n_v) then
@@ -1523,6 +1529,7 @@ contains
 
         integer :: first_u, last_u,cols(8)
         real(real_kind) :: w(8),factor,wind
+        type(fv_face) :: face
         ! Start with the staggered counts. Regional native A instead fits both
         ! components at every center, including the filled land points.
         periodic = config%domain_type == 'global'
@@ -1577,7 +1584,12 @@ contains
                                                      (scale_length/dy_spherical)**2))
                     row_scale = 1.0_real_kind / row_norm
                 endif
-                call VecSetValue(self%y_local, q, dble(row_scale*scale_length*u_c(i,j)), INSERT_VALUES, ierr)
+                factor = row_scale*scale_length
+                if (config%discretization == 'finite_volume') then
+                    face = regional_fv_face(lat(i,:),centerDx(i,j),j,.true.)
+                    factor = face%weight
+                endif
+                call VecSetValue(self%y_local, q, dble(factor*u_c(i,j)), INSERT_VALUES, ierr)
             end do
             do q=0,n_v-1
                 i = mod(q,nx)+1
@@ -1595,7 +1607,12 @@ contains
                                                      (scale_length/dy_spherical)**2))
                     row_scale = 1.0_real_kind / row_norm
                 endif
-                call VecSetValue(self%y_local, row, dble(row_scale*scale_length*v_c(i,j)), INSERT_VALUES, ierr)
+                factor = row_scale*scale_length
+                if (config%discretization == 'finite_volume') then
+                    face = regional_fv_face(lat(i,:),centerDx(i,j),j,.false.)
+                    factor = face%weight
+                endif
+                call VecSetValue(self%y_local, row, dble(factor*v_c(i,j)), INSERT_VALUES, ierr)
             end do
 
         endif
