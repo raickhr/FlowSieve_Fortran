@@ -9,7 +9,7 @@ from netCDF4 import Dataset
 
 # These entry points also run by absolute path from isolated case directories.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from diagnostic_plots import case_heading
+from diagnostic_plots import ROMS_LIMITS, case_heading
 from helmholtz_diagnostics import RADIUS, diagnose_velocity
 
 
@@ -51,7 +51,7 @@ def check_fv_faces(src, dst, names, tag, title, plot_dir):
         np.testing.assert_allclose(u, (a[:, :-1] + a[:, 1:]) / 2)
         np.testing.assert_allclose(v, (b[:-1] + b[1:]) / 2)
     diagnose_velocity(x, y, (u, v), (du, dv), (cu, cv), staggered=True, periodic=False,
-                      heading=title, plot_dir=plot_dir, tag=tag)
+                      heading=title, plot_dir=plot_dir, tag=tag, limits=ROMS_LIMITS[tag]["C"])
 
 
 def diagnose(src, dst, names, tag, title, plot_dir):
@@ -96,7 +96,8 @@ def diagnose(src, dst, names, tag, title, plot_dir):
         ok = np.isfinite(ref) & wet[1:-1, 1:-1]
         np.testing.assert_allclose(field[1:-1, 1:-1][ok], sign * ref[ok], rtol=1e-10, atol=1e-12)
     metrics = diagnose_velocity(x, y, (u, v), (du, dv), (cu, cv), staggered=False,
-                                periodic=False, heading=title, plot_dir=plot_dir, tag=tag)
+                                periodic=False, heading=title, plot_dir=plot_dir, tag=tag,
+                                limits=ROMS_LIMITS[tag]["A"])
     if not metrics["reconstruction_relative_l2"] < 1:
         raise ValueError(f"{tag}: reconstruction no better than zero velocity")
 

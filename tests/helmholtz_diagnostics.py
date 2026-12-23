@@ -72,7 +72,7 @@ def weighted_stats(field, weights):
 
 
 def diagnose_velocity(x, y, target, div_free, curl_free, *, staggered, periodic,
-                      heading, plot_dir=None, tag=""):
+                      heading, plot_dir=None, tag="", limits=None):
     """Report one velocity pair on its solve grid. Coordinates in degrees, fields in (y, x)."""
     lat = np.deg2rad(y[:, None])
     dlon = np.deg2rad((x[-1] - x[0]) / (len(x) - 1))
@@ -130,12 +130,13 @@ def diagnose_velocity(x, y, target, div_free, curl_free, *, staggered, periodic,
         from diagnostic_plots import derivative_maps, velocity_maps
 
         stem = tag + "_" if tag else ""
-        velocity_maps(plot_dir / f"{stem}velocity_reconstruction.png", heading, velocity_panels)
+        velocity_maps(plot_dir / f"{stem}velocity_reconstruction.png", heading, velocity_panels,
+                      limits=limits)
         xc = x if periodic else x[1:-1]
         yc = y[2:-2] if periodic and not staggered else y[1:-1]
         xq, yq = (xu, yv) if staggered else (xc, yc)
         derivative_maps(plot_dir / f"{stem}decomposed_field_diagnostics.png", heading, [
             (xc, yc, div, div_err, metrics["divFree_divergence_rms"]),
             (xq, yq, curl, curl_err, metrics["curlFree_curl_rms"]),
-        ])
+        ], limits=limits)
     return metrics

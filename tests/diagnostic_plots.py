@@ -1,10 +1,54 @@
 """Shared Helmholtz maps. All callers pass degrees and (latitude, longitude) arrays."""
 
+from dataclasses import dataclass
+
 import numpy as np
 
-# These limits are physical, not data dependent. Never scale the arrays used
-# for quantitative diagnostics; only the plotted colors saturate.
-INPUT_LIMIT = 1e-5  # s^-1
+
+@dataclass(frozen=True)
+class MapLimits:
+    """Positive half-ranges for signed maps; pairs are ordered as in the figures."""
+    velocity: tuple       # u, v (m/s)
+    error: tuple          # u, v reconstruction error (m/s)
+    derivatives: tuple    # input divergence, curl (s^-1)
+    residuals: tuple      # div of divFree, curl of curlFree (s^-1)
+
+
+# Calibrated on the supplied records. Hold the physical scales fixed across
+# all modes and compare both C-grid runs on identical residual scales.
+ERA5_LIMITS = {
+    grid: MapLimits(velocity=(15., 15.), error=(4e-11, 4e-11),
+                    derivatives=(7.5e-5, 7.5e-5), residuals=(1.2e-18, curl))
+    for grid, curl in (("A", 1.6e-18), ("C", 7e-20))
+}
+ROMS_LIMITS = {
+    "barotropic": {
+        grid: MapLimits(velocity=(0.16, 0.14), derivatives=(1e-6, 8e-6),
+                        error=error, residuals=residuals)
+        for grid, error, residuals in (
+            ("A", (1.6e-13, 1.6e-13), (1.2e-20, 7e-21)),
+            ("C", (6e-13, 3e-13), (5e-20, 4e-22)),
+        )
+    },
+    "sigma": {
+        grid: MapLimits(velocity=(0.9, 0.65), derivatives=(9e-6, 1.5e-5),
+                        error=error, residuals=residuals)
+        for grid, error, residuals in (
+            ("A", (4.5e-13, 4.5e-13), (5e-19, 2e-19)),
+            ("C", (1e-11, 5e-12), (1e-19, 6e-21)),
+        )
+    },
+}
+
+
+def _auto_limit(field, percentile):
+    """Round a finite magnitude up to a readable tick range for generated cases."""
+    magnitude = np.abs(field[np.isfinite(field)])
+    if not magnitude.size:
+        raise ValueError("No finite samples to plot")
+    value = np.percentile(magnitude, percentile) or magnitude.max() or 1e-30
+    decade = 10.0 ** np.floor(np.log10(value))
+    return next(m * decade for m in (1, 2, 3, 5, 8, 10) if m * decade >= value)
 
 
 def case_heading(title, dataset):
@@ -46,28 +90,31 @@ def _summary(name, field, rms):
     return f"{name}\nRMS {rms:.3e}  ·  max |value| {np.nanmax(np.abs(field)):.3e}"
 
 
-def velocity_maps(path, heading, components):
-    """Keep original and reconstructed colors identical; show errors at ±10 RMS."""
+def velocity_maps(path, heading, components, *, limits=None):
+    """Pair input and reconstruction; scale errors independently of wind speed."""
     panels = []
-    for component, (x, y, original, reconstructed, rms) in zip(("u", "v"), components):
-        limit = np.nanmax(np.abs(original))
+    for i, (x, y, original, reconstructed, rms) in enumerate(components):
+        component = ("u", "v")[i]
+        limit = limits.velocity[i] if limits else _auto_limit(original, 99.5)
         error = reconstructed - original
+        error_limit = limits.error[i] if limits else _auto_limit(error, 95)
         panels.extend([
             ("Input " + component, x, y, original, limit),
             ("Reconstructed " + component, x, y, reconstructed, limit),
-            (_summary(component + " error", error, rms), x, y, error, 10*rms),
+            (_summary(component + " error", error, rms), x, y, error, error_limit),
         ])
     _maps(path, heading, panels, 3, "m/s")
 
 
-def derivative_maps(path, heading, components):
-    """Compare input derivatives to leakage, preserving the input ±1e-5 range."""
+def derivative_maps(path, heading, components, *, limits=None):
+    """Distinguish physical derivatives from numerical cancellation residuals."""
     panels = []
-    for name, part, (x, y, original, leakage, rms) in zip(
-            ("divergence", "curl"), ("divergence-free", "curl-free"), components):
-        limit = 10*rms
+    for i, (x, y, original, leakage, rms) in enumerate(components):
+        name, part = (("divergence", "divergence-free"), ("curl", "curl-free"))[i]
+        physical = limits.derivatives[i] if limits else _auto_limit(original, 99.5)
+        limit = limits.residuals[i] if limits else _auto_limit(leakage, 95)
         panels.extend([
-            ("Input " + name, x, y, original, INPUT_LIMIT),
+            ("Input " + name, x, y, original, physical),
             (_summary(f"{name.capitalize()} of {part} velocity", leakage, rms),
              x, y, leakage, limit),
         ])

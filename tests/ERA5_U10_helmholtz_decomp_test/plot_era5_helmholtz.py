@@ -11,7 +11,7 @@ from netCDF4 import Dataset
 
 # These entry points also run by absolute path from isolated case directories.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from diagnostic_plots import case_heading
+from diagnostic_plots import ERA5_LIMITS, case_heading
 from helmholtz_diagnostics import diagnose_velocity
 
 
@@ -41,6 +41,7 @@ def main() -> None:
 
     with Dataset(args.output) as ds:
         heading = case_heading("ERA5 · 10 m wind", ds)
+        limits = ERA5_LIMITS[ds.output_grid]
         staggered = ds.output_grid == "C"
         if staggered:
             uf, vf = (_read_field(ds["input_" + name]) for name in ("u10", "v10"))
@@ -62,7 +63,8 @@ def main() -> None:
         raise ValueError("Unexpected nonfinite wind in the global ERA5 test")
 
     diagnose_velocity(lon, lat, (u, v), (u_div, v_div), (u_curl, v_curl),
-                      staggered=staggered, periodic=True, heading=heading, plot_dir=args.plot_dir)
+                      staggered=staggered, periodic=True, heading=heading, plot_dir=args.plot_dir,
+                      limits=limits)
 
 
 if __name__ == "__main__":

@@ -372,13 +372,29 @@ driver **reads** matching decomposition files from `OutputPath`.
 
 ### Reading the figures
 
-All tests use the same plotting conventions. The original divergence and
-curl maps have fixed limits of **±1 × 10⁻⁵ s⁻¹**. Saturated colors do not
-clip the values used in RMS or absolute maxima. Gray indicates missing or
-excluded samples. Original and reconstructed velocities share a scale;
-velocity errors use ±10 times their own RMS.
+All maps use the zero-centered `cmocean.balance` palette. Blue is negative,
+red is positive and gray marks missing samples. Input and reconstructed
+velocities share a scale. Only colors saturate: RMS and maxima use the
+unclipped data.
 
-- Each residual map uses ±10 times its own RMS. Small residuals confirm
+For ERA5 and ROMS, the same physical field uses the same limits in all three
+modes. The table lists positive endpoints; the negative endpoints are their
+opposites. The two ROMS layers have different current and derivative ranges.
+
+| Field | u / v (m/s) | Input divergence / curl (s⁻¹) |
+| --- | --- | --- |
+| ERA5 10 m wind | 15 / 15 | 7.5e−5 / 7.5e−5 |
+| ROMS depth average | 0.16 / 0.14 | 1e−6 / 8e−6 |
+| ROMS sigma layer | 0.90 / 0.65 | 9e−6 / 1.5e−5 |
+
+Reconstruction errors and derivative residuals use separate scales by
+output grid. A → C and C → C share these limits. To adjust them for another
+record, see `ERA5_LIMITS` and `ROMS_LIMITS` in `tests/diagnostic_plots.py`.
+The analytical production and standalone cases instead adapt to the chosen
+harmonic and resolution. They round up the 99.5th percentile of absolute
+input values and the 95th percentile of absolute errors and residuals.
+
+- Compare numerical magnitudes using the labels, not just the colors. Small residuals confirm
   consistency of the matched operators, not uniqueness of the physical split.
   A → A uses centered metric products; both C outputs use face integrals.
 - All production cases use area-weighted RMS. For compatibility, the
