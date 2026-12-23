@@ -5,7 +5,14 @@ import numpy as np
 # These limits are physical, not data dependent. Never scale the arrays used
 # for quantitative diagnostics; only the plotted colors saturate.
 INPUT_LIMIT = 1e-5  # s^-1
-FV_ERROR_LIMIT = 1e-6  # s^-1, independent A-grid finite-volume check
+
+
+def case_heading(title, dataset):
+    """Identify both the reference velocity and the differentiation grid."""
+    mode = f"{dataset.input_grid} → {dataset.output_grid}"
+    method = {"centered_a": "centered FD", "a_to_c": "interpolated faces · finite volume",
+              "native_c": "input faces · finite volume"}[dataset.discretization]
+    return f"{title} · {mode} · {method}"
 
 
 def _maps(path, heading, panels, columns, units):
@@ -46,31 +53,22 @@ def velocity_maps(path, heading, components):
         limit = np.nanmax(np.abs(original))
         error = reconstructed - original
         panels.extend([
-            ("Original " + component, x, y, original, limit),
+            ("Input " + component, x, y, original, limit),
             ("Reconstructed " + component, x, y, reconstructed, limit),
             (_summary(component + " error", error, rms), x, y, error, 10*rms),
         ])
     _maps(path, heading, panels, 3, "m/s")
 
 
-def derivative_maps(path, heading, components, *, independent=False):
+def derivative_maps(path, heading, components):
     """Compare input derivatives to leakage, preserving the input ±1e-5 range."""
     panels = []
     for name, part, (x, y, original, leakage, rms) in zip(
-            ("divergence", "curl"), ("rotational", "potential"), components):
-        limit = FV_ERROR_LIMIT if independent else 10*rms
+            ("divergence", "curl"), ("divergence-free", "curl-free"), components):
+        limit = 10*rms
         panels.extend([
-            ("Original " + name, x, y, original, INPUT_LIMIT),
+            ("Input " + name, x, y, original, INPUT_LIMIT),
             (_summary(f"{name.capitalize()} of {part} velocity", leakage, rms),
              x, y, leakage, limit),
         ])
     _maps(path, heading, panels, 2, "s⁻¹")
-
-
-def native_maps(path, heading, x, y, errors):
-    """Operator-matched residuals have much smaller magnitudes than FV errors."""
-    panels = []
-    for name, (field, rms) in zip(("D− divergence of rotational velocity",
-                                   "D+ curl of potential velocity"), errors):
-        panels.append((_summary(name, field, rms), x, y, field, 10*rms))
-    _maps(path, heading + " · native A-grid interior", panels, 1, "s⁻¹")

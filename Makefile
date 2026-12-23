@@ -38,4 +38,4 @@ cgrid-test:
 	./tests/analytical_vel_Helmholtz_decomp_test/standalone/run_test.sh
 
 analytical-full-sphere-test:
-	./tests/analytical_vel_Helmholtz_decomp_test/production/run_test.sh
+	./tests/analytical_vel_Helmholtz_decomp_test/production/run_test.sh $(if $(GRID_TYPE),,--all)

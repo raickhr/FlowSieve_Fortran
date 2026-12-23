@@ -124,14 +124,10 @@ program main
 
                 if (taskid == 0 ) then
                     t_phase = MPI_Wtime()
-                    if (config%discretization == 'finite_volume' .and. config%output_grid /= 'A') then
-                        write(writefilename, '(A,I0.3,A)') "_phi_psi_c_time", time_index, ".nc"
-                        call makeFileName(config%list_filenames(file_index), writefilename)
+                    call helmholtz_filename()
+                    if (config%output_grid == 'C') then
                         call write_fv_cgrid(trim(config%OutputPath)//'/'//trim(writefilename))
-                    endif
-                    if (config%discretization /= 'finite_volume' .or. config%output_grid /= 'C') then
-                        WRITE(writefilename, "(A13,I0.3,A3)") "_phi_psi_time", time_index, ".nc"
-                        call makeFileName(config%list_filenames(file_index), writefilename)
+                    else
                         ! Write in input order, then restore ascending latitude for filtering.
                         if (latitude_reversed) call reverse_helmholtz_output_latitude()
                         call writeUnfiltHelmHoltzDeompFields(trim(config%OutputPath)//'/'//writefilename, &
@@ -143,8 +139,7 @@ program main
                 end if
             else
                 if (taskid == 0 ) then
-                    WRITE(writefilename, "(A13,I0.3,A3)") "_phi_psi_time", time_index, ".nc"
-                    call makeFileName(config%list_filenames(file_index), writefilename)
+                    call helmholtz_filename()
                     call readHelmHoltzDeompFields(trim(adjustl(config%OutputPath))//'/'//writefilename, time_index)
                 endif
             end if
@@ -214,4 +209,13 @@ program main
     if (taskid .EQ. MASTER) print *, 'Ending program'
     call stopMPI()
 
+contains
+    subroutine helmholtz_filename()
+        if (config%grid_type=='A'.and.config%output_grid=='C') then
+            write(writefilename,'(A,I0.3,A)') "_phi_psi_c_time",time_index,".nc"
+        else
+            write(writefilename,'(A,I0.3,A)') "_phi_psi_time",time_index,".nc"
+        endif
+        call makeFileName(config%list_filenames(file_index),writefilename)
+    end subroutine
 end program

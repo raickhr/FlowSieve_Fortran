@@ -63,7 +63,7 @@ module configurationMod
             integer :: max_iterations   ! for helmholtz decomp
             real(kind=real_kind) :: abs_tol, rel_tol, div_tol
             real(kind=real_kind) :: regularization ! lambda: CG diagonal shift or LSQR penalty rows
-            character(len=16) :: discretization ! native_a, native_c, interpolated_c or finite_volume
+            character(len=16) :: discretization ! Derived from input/output grids
             character(len=4) :: output_grid
             character(len=16) :: solver_type ! mg (default), cg_gamg or lsqr
             real(kind=real_kind) :: pole_constraint_weight ! LSQR/MG pole and gauge row multiplier
@@ -144,7 +144,6 @@ module configurationMod
             integer :: max_iterations ! maximum iterations for Helmholtz decomposition
             real(kind=real_kind) :: abs_tol, rel_tol, div_tol ! div_tol is retained for namelist compatibility
             real(kind=real_kind) :: regularization ! zero disables the potential penalty
-            character(len=16) :: discretization ! native_a, native_c, interpolated_c or finite_volume
             character(len=4) :: output_grid
             character(len=16) :: solver_type ! mg (default), cg_gamg or lsqr
             real(kind=real_kind) :: pole_constraint_weight
@@ -184,7 +183,7 @@ module configurationMod
                     & do_land_fill, do_helmholtz, do_filtering, verbose
 
             namelist /solver/ &
-                    & ncoarse_levels, max_iterations, abs_tol, rel_tol, div_tol, regularization, solver_type, discretization, &
+                    & ncoarse_levels, max_iterations, abs_tol, rel_tol, div_tol, regularization, solver_type, &
                     & pole_constraint_weight, coarse_interpolation_order, velocity_interpolation_order, output_grid
 
             namelist /runtime/ &
@@ -242,7 +241,6 @@ module configurationMod
             regularization = 0.0_real_kind
             ! MG uses the configured factors for corrections within one CG solve.
             ! Single-level cases must select lsqr or cg_gamg explicitly.
-            discretization = 'auto'
             output_grid = 'auto'
             solver_type = 'mg'
             pole_constraint_weight = 1.0_real_kind
@@ -268,29 +266,19 @@ module configurationMod
 
             call validate_grid_configuration(grid_type, domain_type, coordinate_units)
             call validate_vertical_axis(vertical_axis_type)
-            if (discretization == 'auto') then
-                discretization = 'interpolated_c'
-                if (grid_type == 'C') discretization = 'native_c'
-            endif
-            select case (discretization)
-            case ('native_c')
-                if (grid_type /= 'C') error stop 'native_c requires grid_type C'
-            case ('interpolated_c','native_a')
-                if (grid_type == 'C') error stop 'A-grid discretization requires collocated velocities'
-            case ('finite_volume')
-                if (domain_type /= 'regional' .or. grid_type == 'C') &
-                    error stop 'finite_volume requires regional A-grid velocities'
+            if (grid_type == 'auto') grid_type = 'A'
+            if (output_grid == 'auto') output_grid = grid_type
+            select case (trim(grid_type)//trim(output_grid))
+            case ('AA')
+                self%discretization = 'centered_a'
+            case ('AC')
+                self%discretization = 'a_to_c'
+            case ('CC')
+                self%discretization = 'native_c'
             case default
-                error stop 'discretization must be auto, native_a, native_c, interpolated_c or finite_volume'
+                error stop 'Supported grid_type/output_grid pairs: A/A, A/C, C/C'
             end select
-            write(*,'(A50,A)') 'discretization :', trim(discretization)
-            if (output_grid == 'auto') output_grid = merge('C','A',grid_type == 'C')
-            if (discretization == 'finite_volume') then
-                if (.not. any(output_grid == ['A   ','C   ','both'])) error stop 'output_grid must be auto, A, C or both'
-                if (.not. do_helmholtz .and. output_grid == 'C') error stop 'Reload requires an A-grid potential file'
-            else if (output_grid /= merge('C','A',grid_type == 'C')) then
-                error stop 'Changing the output grid requires finite_volume'
-            endif
+            write(*,'(A50,A)') 'discretization :', trim(self%discretization)
             write(*,'(A50,A)') 'output_grid :', trim(output_grid)
             if (do_helmholtz .and. trim(adjustl(solver_type)) == 'mg') then
                 if (ncoarse_levels < 2) error stop 'mg needs at least two levels'
@@ -378,7 +366,6 @@ module configurationMod
             self%rel_tol = rel_tol
             self%div_tol = div_tol
             self%regularization = regularization
-            self%discretization = discretization
             self%output_grid = output_grid
             self%solver_type = trim(adjustl(solver_type))
             self%pole_constraint_weight = pole_constraint_weight

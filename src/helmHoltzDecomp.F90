@@ -8,7 +8,6 @@ module helmHoltzDecomp
     use kinds
     use constants
     use operators
-    use interpolation, only: midpoints
     use configurationMod
 
     use petscsys
@@ -39,16 +38,16 @@ module helmHoltzDecomp
 
     contains
 
-        procedure :: setMat   => set_mat_cgrid
-        procedure :: delMat   => del_mat_cgrid
+        procedure :: setMat   => set_mat
+        procedure :: delMat   => del_mat
 
-        procedure :: setLHS   => set_lhs_cgrid
-        procedure :: setRHS   => set_rhs_cgrid
+        procedure :: setLHS   => set_lhs
+        procedure :: setRHS   => set_rhs
 
-        procedure :: resetLHS => reset_lhs_cgrid
-        procedure :: resetRHS => reset_rhs_cgrid
+        procedure :: resetLHS => reset_lhs
+        procedure :: resetRHS => reset_rhs
 
-        procedure :: getSol   => get_lhsOnZero_cgrid
+        procedure :: getSol   => get_lhsOnZero
         procedure :: solve    => solve_system
 
     end type linearSystemMat
@@ -87,951 +86,57 @@ contains
 
 
     !=======================================================================
-    ! Legacy cell-centered matrix. Production binds setMat to set_mat_cgrid.
-    !
-    ! The matrix has dimensions
-    !
-    !     (4 nx ny) x (2 nx ny).
-    !
-    ! The unknown vector is
-    !
-    !     x = [phi, psi]^T,
-    !
-    ! and the right-hand side is
-    !
-    !     y = [u, v, -div(V), -curl(V)]^T.
-    !=======================================================================
-    subroutine set_mat(self, nx, ny, dx, dy, lat)
-
-        class(linearSystemMat), intent(inout) :: self
-
-        integer, intent(in) :: nx
-        integer, intent(in) :: ny
-
-        real(kind=real_kind), intent(in) :: dx(nx, ny)
-        real(kind=real_kind), intent(in) :: dy(nx, ny)
-        real(kind=real_kind), intent(in) :: lat(nx, ny)
-
-        integer, allocatable :: relPosX(:)
-        integer, allocatable :: relPosY(:)
-
-        real(kind=real_kind), allocatable :: fdXCoeffs(:)
-        real(kind=real_kind), allocatable :: fdYCoeffs(:)
-        real(kind=real_kind), allocatable :: fdYFirstCoeffs(:)
-
-        integer :: schemeX
-        integer :: schemeY
-        integer :: ncoeffsX
-        integer :: ncoeffsY
-        integer :: ncoeffsYFirst
-        integer :: count
-
-        PetscInt :: Istart
-        PetscInt :: Iend
-        PetscInt :: Ii
-        PetscInt :: i
-        PetscInt :: j
-        PetscInt :: mx
-        PetscInt :: my
-        PetscInt :: colIndex
-
-        PetscScalar :: val
-
-        mx = int(nx, kind=kind(mx))
-        my = int(ny, kind=kind(my))
-
-        self%nx = nx
-        self%ny = ny
-
-        if (rank == 0) then
-            write(*,*) "Setting matrix for grid size:", mx, "x", my
-            write(*,*) "Matrix size:", 2 * mx * my, "x", 2 * mx * my
-        end if
-
-        call MatCreate(PETSC_COMM_WORLD, self%A, ierr)
-        if (ierr /= 0) error stop "MatCreate failed"
-
-        call MatSetSizes( &
-            self%A, &
-            PETSC_DECIDE, PETSC_DECIDE, &
-            2 * mx * my, 2 * mx * my, &
-            ierr)
-        if (ierr /= 0) error stop "MatSetSizes failed"
-
-        call MatSetType(self%A, MATAIJ, ierr)
-        if (ierr /= 0) error stop "MatSetType failed"
-
-        call MatSetUp(self%A, ierr)
-        if (ierr /= 0) error stop "MatSetUp failed"
-
-        call MatGetOwnershipRange(self%A, Istart, Iend, ierr)
-        if (ierr /= 0) error stop "MatGetOwnershipRange failed"
-
-        !-------------------------------------------------------------------
-        ! System of equations:
-        !
-        !  |    -dx          dy      |              |   u       |
-        !  |    -dy         -dx      | | phi |      |   v       |
-        !  | laplacian        0      | | psi |  =   | -div(V)   |
-        !  |     0        laplacian  |              | -curl(V)  |
-        !
-        !-------------------------------------------------------------------
-
-        do Ii = Istart, Iend - 1
-
-            i = mod(Ii, mx)
-            j = Ii / mx
-            j = mod(j, my)
-
-            if (i < 3) then
-                schemeX = 1
-            else if (i > mx - 4) then
-                schemeX = -1
-            else
-                schemeX = 0
-            end if
-
-            if (j < 3) then
-                schemeY = 1
-            else if (j > my - 4) then
-                schemeY = -1
-            else
-                schemeY = 0
-            end if
-
-            if (Ii < 2 * mx * my) then
-
-                call getFDcoefficients( &
-                    fdXCoeffs, relPosX, &
-                    derOrder=1, &
-                    accuracyOrder=6, &
-                    scheme=schemeX)
-
-                call getFDcoefficients( &
-                    fdYCoeffs, relPosY, &
-                    derOrder=1, &
-                    accuracyOrder=6, &
-                    scheme=schemeY)
-
-                ncoeffsX = size(fdXCoeffs)
-                ncoeffsY = size(fdYCoeffs)
-
-                if (Ii < mx * my) then
-
-                    !-------------------------------------------------------
-                    ! First block row:
-                    !
-                    !     -d(phi)/dx + d(psi)/dy = u
-                    !-------------------------------------------------------
-
-                    do count = 1, ncoeffsX
-
-                        val = -fdXCoeffs(count) / dx(i + 1, j + 1)
-                        colIndex = Ii + relPosX(count)
-
-                        call MatSetValue( &
-                            self%A, Ii, colIndex, val, &
-                            ADD_VALUES, ierr)
-
-                        if (ierr /= 0) then
-                            error stop "MatSetValue failed for -dx block"
-                        end if
-
-                    end do
-
-                    do count = 1, ncoeffsY
-
-                        val = fdYCoeffs(count) / dy(i + 1, j + 1)
-
-                        colIndex = Ii + mx * my + &
-                                   relPosY(count) * mx
-
-                        call MatSetValue( &
-                            self%A, Ii, colIndex, val, &
-                            ADD_VALUES, ierr)
-
-                        if (ierr /= 0) then
-                            error stop "MatSetValue failed for dy block"
-                        end if
-
-                    end do
-
-                else
-
-                    !-------------------------------------------------------
-                    ! Second block row:
-                    !
-                    !     -d(phi)/dy - d(psi)/dx = v
-                    !-------------------------------------------------------
-
-                    do count = 1, ncoeffsY
-
-                        val = -fdYCoeffs(count) / dy(i + 1, j + 1)
-
-                        colIndex = Ii - mx * my + &
-                                   relPosY(count) * mx
-
-                        call MatSetValue( &
-                            self%A, Ii, colIndex, val, &
-                            ADD_VALUES, ierr)
-
-                        if (ierr /= 0) then
-                            error stop "MatSetValue failed for -dy block"
-                        end if
-
-                    end do
-
-                    do count = 1, ncoeffsX
-
-                        val = -fdXCoeffs(count) / dx(i + 1, j + 1)
-                        colIndex = Ii + relPosX(count)
-
-                        call MatSetValue( &
-                            self%A, Ii, colIndex, val, &
-                            ADD_VALUES, ierr)
-
-                        if (ierr /= 0) then
-                            error stop "MatSetValue failed for -dx block"
-                        end if
-
-                    end do
-
-                end if
-
-            else
-
-                call getFDcoefficients( &
-                    fdXCoeffs, relPosX, &
-                    derOrder=2, &
-                    accuracyOrder=6, &
-                    scheme=schemeX)
-
-                call getFDcoefficients( &
-                    fdYCoeffs, relPosY, &
-                    derOrder=2, &
-                    accuracyOrder=6, &
-                    scheme=schemeY)
-
-                call getFDcoefficients( &
-                    fdYFirstCoeffs, relPosY, &
-                    derOrder=1, &
-                    accuracyOrder=6, &
-                    scheme=schemeY)
-
-                ncoeffsX = size(fdXCoeffs)
-                ncoeffsY = size(fdYCoeffs)
-                ncoeffsYFirst = size(fdYFirstCoeffs)
-
-                !-----------------------------------------------------------
-                ! Third and fourth block rows:
-                !
-                !     Laplacian(phi) = -div(V)
-                !     Laplacian(psi) = -curl(V)
-                !-----------------------------------------------------------
-
-                do count = 1, ncoeffsX
-
-                    val = fdXCoeffs(count) / dx(i + 1, j + 1)**2
-
-                    colIndex = Ii - 2 * mx * my + &
-                               relPosX(count)
-
-                    call MatSetValue( &
-                        self%A, Ii, colIndex, val, &
-                        ADD_VALUES, ierr)
-
-                    if (ierr /= 0) then
-                        error stop "MatSetValue failed for d2/dx2 block"
-                    end if
-
-                end do
-
-                do count = 1, ncoeffsY
-
-                    val = fdYCoeffs(count) / dy(i + 1, j + 1)**2
-
-                    colIndex = Ii - 2 * mx * my + &
-                               relPosY(count) * mx
-
-                    call MatSetValue( &
-                        self%A, Ii, colIndex, val, &
-                        ADD_VALUES, ierr)
-
-                    if (ierr /= 0) then
-                        error stop "MatSetValue failed for d2/dy2 block"
-                    end if
-
-                end do
-
-                ! The spherical scalar Laplacian is
-                ! d2/dx2 + d2/dy2 - tan(lat)/R * d/dy.
-                ! Add the connection term to both potential blocks.
-                do count = 1, ncoeffsYFirst
-
-                    val = -tan(lat(i + 1, j + 1)) / radius * &
-                          fdYFirstCoeffs(count) / dy(i + 1, j + 1)
-
-                    ! The row offset selects phi for the third block row and
-                    ! psi for the fourth block row, just as in the second-
-                    ! derivative contributions above.
-                    colIndex = Ii - 2 * mx * my + relPosY(count) * mx
-
-                    call MatSetValue(self%A, Ii, colIndex, val, ADD_VALUES, ierr)
-                    if (ierr /= 0) error stop "MatSetValue failed for spherical Laplacian term"
-
-                end do
-
-            end if
-
-        end do
-
-        call MatAssemblyBegin(self%A, MAT_FINAL_ASSEMBLY, ierr)
-        if (ierr /= 0) error stop "MatAssemblyBegin failed"
-
-        call MatAssemblyEnd(self%A, MAT_FINAL_ASSEMBLY, ierr)
-        if (config%verbose .and. rank == 0) write(*,*) 'TRACE: C-grid matrix assembly complete'
-        if (ierr /= 0) error stop "MatAssemblyEnd failed"
-
-        if (rank == 0) then
-            write(*,*) "Matrix assembly complete"
-        end if
-
-    end subroutine set_mat
-
-
-    !=======================================================================
-    ! Destroy the system matrix.
-    !=======================================================================
-    subroutine del_mat(self)
-
-        class(linearSystemMat), intent(inout) :: self
-
-        call MatDestroy(self%A, ierr)
-
-    end subroutine del_mat
-
-
-    !=======================================================================
-    ! Create and populate the right-hand-side vectors.
-    !=======================================================================
-    subroutine set_rhs(self, nx, ny, centerDx, centerDy, lat, uvel, vvel)
-        ! Assemble the distributed right-hand-side vector from velocity data.
-
-        class(linearSystemMat), intent(inout) :: self
-
-        integer, intent(in) :: nx
-        integer, intent(in) :: ny
-
-        real(kind=real_kind), intent(in) :: centerDx(nx, ny)
-        real(kind=real_kind), intent(in) :: centerDy(nx, ny)
-        real(kind=real_kind), intent(in) :: lat(nx, ny)
-
-        real(kind=real_kind), intent(in) :: uvel(:, :)
-        real(kind=real_kind), intent(in) :: vvel(:, :)
-
-
-        PetscInt :: mx
-        PetscInt :: my
-        PetscInt :: Ii
-        PetscInt :: low
-        PetscInt :: high
-        PetscInt :: i
-        PetscInt :: j
-        
-        PetscScalar :: zero
-        PetscScalar :: val
-
-        IS         :: yis_localVec
-        VecScatter :: scattery
-
-        mx = int(nx, kind=kind(mx))
-        my = int(ny, kind=kind(my))
-
-        call VecCreate(PETSC_COMM_WORLD, self%y_globalOnZero, ierr)
-        if (ierr /= 0) error stop "VecCreate failed for y_globalOnZero"
-
-        call VecSetSizes( &
-            self%y_globalOnZero, &
-            PETSC_DECIDE, 2 * mx * my, ierr)
-        if (ierr /= 0) error stop "VecSetSizes failed for y_globalOnZero"
-
-        call VecSetFromOptions(self%y_globalOnZero, ierr)
-        if (ierr /= 0) error stop "VecSetFromOptions failed"
-
-        call VecSet(self%y_globalOnZero, zero, ierr)
-        if (ierr /= 0) error stop "VecSet failed for y_globalOnZero"
-
-        if (rank == 0) then
-
-            write(*,*) "Creating RHS vectors for grid:", mx, "x", my
-
-            do Ii = 0, mx * my - 1
-
-                i = mod(Ii, mx)
-                j = Ii / mx
-
-                val = uvel(i + 1, j + 1)
-
-                call VecSetValue( &
-                    self%y_globalOnZero, Ii, val, &
-                    INSERT_VALUES, ierr)
-
-                val = vvel(i + 1, j + 1)
-
-                call VecSetValue( &
-                    self%y_globalOnZero, &
-                    Ii + mx * my, val, &
-                    INSERT_VALUES, ierr)
-
-            end do
-
-            write(*,*) "RHS vector values assigned"
-
-        end if
-
-        call VecAssemblyBegin(self%y_globalOnZero, ierr)
-        if (ierr /= 0) error stop "RHS VecAssemblyBegin failed"
-
-        call VecAssemblyEnd(self%y_globalOnZero, ierr)
-        if (ierr /= 0) error stop "RHS VecAssemblyEnd failed"
-
-        if (rank == 0) then
-            write(*,*) "Creating distributed RHS vector"
-        end if
-
-        call VecCreate(PETSC_COMM_WORLD, self%y_local, ierr)
-        if (ierr /= 0) error stop "VecCreate failed for y_local"
-
-        call VecSetSizes( &
-            self%y_local, PETSC_DECIDE, 2 * mx * my, ierr)
-        if (ierr /= 0) error stop "VecSetSizes failed for y_local"
-
-        call VecSetFromOptions(self%y_local, ierr)
-        if (ierr /= 0) error stop "VecSetFromOptions failed for y_local"
-
-        call VecGetOwnershipRange(self%y_local, low, high, ierr)
-        if (ierr /= 0) error stop "VecGetOwnershipRange failed"
-
-        call ISCreateStride( &
-            PETSC_COMM_SELF, high - low, low, 1, &
-            yis_localVec, ierr)
-        if (ierr /= 0) error stop "ISCreateStride failed"
-
-        call VecScatterCreate( &
-            self%y_globalOnZero, yis_localVec, &
-            self%y_local, yis_localVec, &
-            scattery, ierr)
-        if (ierr /= 0) error stop "VecScatterCreate failed"
-
-        call VecScatterBegin( &
-            scattery, &
-            self%y_globalOnZero, self%y_local, &
-            INSERT_VALUES, SCATTER_FORWARD, ierr)
-        if (ierr /= 0) error stop "VecScatterBegin failed"
-
-        call VecScatterEnd( &
-            scattery, &
-            self%y_globalOnZero, self%y_local, &
-            INSERT_VALUES, SCATTER_FORWARD, ierr)
-        if (ierr /= 0) error stop "VecScatterEnd failed"
-
-        if (rank == 0) then
-            write(*,*) "RHS vector distribution complete"
-        end if
-
-        call ISDestroy(yis_localVec, ierr)
-        call VecScatterDestroy(scattery, ierr)
-
-    end subroutine set_rhs
-
-
-    !=======================================================================
-    ! Reset the existing right-hand-side vectors.
-    !=======================================================================
-    subroutine reset_rhs(self, nx, ny, centerDx, centerDy, lat, uvel, vvel)
-        ! Replace the right-hand side for a reused linear system.
-
-        class(linearSystemMat), intent(inout) :: self
-
-        integer, intent(in) :: nx
-        integer, intent(in) :: ny
-
-        real(kind=real_kind), intent(in) :: centerDx(nx, ny)
-        real(kind=real_kind), intent(in) :: centerDy(nx, ny)
-        real(kind=real_kind), intent(in) :: lat(nx, ny)
-
-        real(kind=real_kind), intent(in) :: uvel(:, :)
-        real(kind=real_kind), intent(in) :: vvel(:, :)
-
-
-        PetscInt :: mx
-        PetscInt :: my
-        PetscInt :: Ii
-        PetscInt :: low
-        PetscInt :: high
-        PetscInt :: i
-        PetscInt :: j
-        
-        PetscScalar :: zero
-        PetscScalar :: val
-
-        IS         :: yis_localVec
-        VecScatter :: scattery
-
-        mx = int(nx, kind=kind(mx))
-        my = int(ny, kind=kind(my))
-
-        call VecSet(self%y_globalOnZero, zero, ierr)
-        if (ierr /= 0) error stop "VecSet failed in reset_rhs"
-
-        if (rank == 0) then
-
-            do Ii = 0, mx * my - 1
-
-                i = mod(Ii, mx)
-                j = Ii / mx
-
-                val = uvel(i + 1, j + 1)
-
-                call VecSetValue( &
-                    self%y_globalOnZero, Ii, val, &
-                    INSERT_VALUES, ierr)
-
-                val = vvel(i + 1, j + 1)
-
-                call VecSetValue( &
-                    self%y_globalOnZero, &
-                    Ii + mx * my, val, &
-                    INSERT_VALUES, ierr)
-
-            end do
-
-            write(*,*) "RHS vector values reassigned"
-
-        end if
-
-        call VecAssemblyBegin(self%y_globalOnZero, ierr)
-        if (ierr /= 0) error stop "RHS VecAssemblyBegin failed"
-
-        call VecAssemblyEnd(self%y_globalOnZero, ierr)
-        if (ierr /= 0) error stop "RHS VecAssemblyEnd failed"
-
-        call VecGetOwnershipRange(self%y_local, low, high, ierr)
-        if (ierr /= 0) error stop "VecGetOwnershipRange failed"
-
-        call ISCreateStride( &
-            PETSC_COMM_SELF, high - low, low, 1, &
-            yis_localVec, ierr)
-        if (ierr /= 0) error stop "ISCreateStride failed"
-
-        call VecScatterCreate( &
-            self%y_globalOnZero, yis_localVec, &
-            self%y_local, yis_localVec, &
-            scattery, ierr)
-        if (ierr /= 0) error stop "VecScatterCreate failed"
-
-        call VecScatterBegin( &
-            scattery, &
-            self%y_globalOnZero, self%y_local, &
-            INSERT_VALUES, SCATTER_FORWARD, ierr)
-        if (ierr /= 0) error stop "VecScatterBegin failed"
-
-        call VecScatterEnd( &
-            scattery, &
-            self%y_globalOnZero, self%y_local, &
-            INSERT_VALUES, SCATTER_FORWARD, ierr)
-        if (ierr /= 0) error stop "VecScatterEnd failed"
-
-        if (rank == 0) then
-            write(*,*) "RHS vector redistribution complete"
-        end if
-
-        call ISDestroy(yis_localVec, ierr)
-        call VecScatterDestroy(scattery, ierr)
-
-    end subroutine reset_rhs
-
-
-    !=======================================================================
-    ! Create and populate the initial solution vector.
-    !=======================================================================
-    subroutine set_lhs(self, nx, ny, phi, psi)
-        ! Assemble the distributed left-hand-side vector from potentials.
-
-        class(linearSystemMat), intent(inout) :: self
-
-        integer, intent(in) :: nx
-        integer, intent(in) :: ny
-
-        real(kind=real_kind), intent(in) :: phi(:, :)
-        real(kind=real_kind), intent(in) :: psi(:, :)
-
-        PetscInt :: mx
-        PetscInt :: my
-        PetscInt :: Ii
-        PetscInt :: low
-        PetscInt :: high
-        PetscInt :: i
-        PetscInt :: j
-        
-        PetscScalar :: zero
-        PetscScalar :: val
-
-        IS         :: xis_localVec
-        VecScatter :: scatterx
-
-        mx = int(nx, kind=kind(mx))
-        my = int(ny, kind=kind(my))
-
-        call VecCreate(PETSC_COMM_WORLD, self%x_globalOnZero, ierr)
-        if (ierr /= 0) error stop "VecCreate failed for x_globalOnZero"
-
-        call VecSetSizes( &
-            self%x_globalOnZero, &
-            PETSC_DECIDE, 2 * mx * my, ierr)
-        if (ierr /= 0) error stop "VecSetSizes failed for x_globalOnZero"
-
-        call VecSetFromOptions(self%x_globalOnZero, ierr)
-        if (ierr /= 0) error stop "VecSetFromOptions failed"
-
-        call VecSet(self%x_globalOnZero, zero, ierr)
-        if (ierr /= 0) error stop "VecSet failed for x_globalOnZero"
-
-        if (rank == 0) then
-
-            write(*,*) "Creating initial LHS vector for grid:", mx, "x", my
-
-            do Ii = 0, mx * my - 1
-
-                i = mod(Ii, mx)
-                j = Ii / mx
-
-                val = phi(i + 1, j + 1)
-
-                call VecSetValue( &
-                    self%x_globalOnZero, Ii, val, &
-                    INSERT_VALUES, ierr)
-
-                val = psi(i + 1, j + 1)
-
-                call VecSetValue( &
-                    self%x_globalOnZero, &
-                    Ii + mx * my, val, &
-                    INSERT_VALUES, ierr)
-
-            end do
-
-            write(*,*) "Initial LHS values assigned"
-
-        end if
-
-        call VecAssemblyBegin(self%x_globalOnZero, ierr)
-        if (ierr /= 0) error stop "LHS VecAssemblyBegin failed"
-
-        call VecAssemblyEnd(self%x_globalOnZero, ierr)
-        if (ierr /= 0) error stop "LHS VecAssemblyEnd failed"
-
-        call VecCreate(PETSC_COMM_WORLD, self%x_local, ierr)
-        if (ierr /= 0) error stop "VecCreate failed for x_local"
-
-        call VecSetSizes( &
-            self%x_local, PETSC_DECIDE, 2 * mx * my, ierr)
-        if (ierr /= 0) error stop "VecSetSizes failed for x_local"
-
-        call VecSetFromOptions(self%x_local, ierr)
-        if (ierr /= 0) error stop "VecSetFromOptions failed for x_local"
-
-        call VecGetOwnershipRange(self%x_local, low, high, ierr)
-        if (ierr /= 0) error stop "VecGetOwnershipRange failed"
-
-        call ISCreateStride( &
-            PETSC_COMM_SELF, high - low, low, 1, &
-            xis_localVec, ierr)
-        if (ierr /= 0) error stop "ISCreateStride failed"
-
-        call VecScatterCreate( &
-            self%x_globalOnZero, xis_localVec, &
-            self%x_local, xis_localVec, &
-            scatterx, ierr)
-        if (ierr /= 0) error stop "VecScatterCreate failed"
-
-        call VecScatterBegin( &
-            scatterx, &
-            self%x_globalOnZero, self%x_local, &
-            INSERT_VALUES, SCATTER_FORWARD, ierr)
-        if (ierr /= 0) error stop "VecScatterBegin failed"
-
-        call VecScatterEnd( &
-            scatterx, &
-            self%x_globalOnZero, self%x_local, &
-            INSERT_VALUES, SCATTER_FORWARD, ierr)
-        if (ierr /= 0) error stop "VecScatterEnd failed"
-
-        if (rank == 0) then
-            write(*,*) "LHS vector distribution complete"
-        end if
-
-        call ISDestroy(xis_localVec, ierr)
-        call VecScatterDestroy(scatterx, ierr)
-
-    end subroutine set_lhs
-
-
-    !=======================================================================
-    ! Reset the initial solution vector.
-    !=======================================================================
-    subroutine reset_lhs(self, nx, ny, phi, psi)
-        ! Replace the left-hand side for a reused linear system.
-
-        class(linearSystemMat), intent(inout) :: self
-
-        integer, intent(in) :: nx
-        integer, intent(in) :: ny
-
-        real(kind=real_kind), intent(in) :: phi(:, :)
-        real(kind=real_kind), intent(in) :: psi(:, :)
-
-        PetscInt :: mx
-        PetscInt :: my
-        PetscInt :: Ii
-        PetscInt :: low
-        PetscInt :: high
-        PetscInt :: i
-        PetscInt :: j
-        
-        PetscScalar :: zero
-        PetscScalar :: val
-
-        IS         :: xis_localVec
-        VecScatter :: scatterx
-
-        mx = int(nx, kind=kind(mx))
-        my = int(ny, kind=kind(my))
-
-        call VecSet(self%x_globalOnZero, zero, ierr)
-        if (ierr /= 0) error stop "VecSet failed in reset_lhs"
-
-        if (rank == 0) then
-
-            do Ii = 0, mx * my - 1
-
-                i = mod(Ii, mx)
-                j = Ii / mx
-
-                val = phi(i + 1, j + 1)
-
-                call VecSetValue( &
-                    self%x_globalOnZero, Ii, val, &
-                    INSERT_VALUES, ierr)
-
-                val = psi(i + 1, j + 1)
-
-                call VecSetValue( &
-                    self%x_globalOnZero, &
-                    Ii + mx * my, val, &
-                    INSERT_VALUES, ierr)
-
-            end do
-
-            write(*,*) "LHS vector values reassigned"
-
-        end if
-
-        call VecAssemblyBegin(self%x_globalOnZero, ierr)
-        if (ierr /= 0) error stop "LHS VecAssemblyBegin failed"
-
-        call VecAssemblyEnd(self%x_globalOnZero, ierr)
-        if (ierr /= 0) error stop "LHS VecAssemblyEnd failed"
-
-        call VecGetOwnershipRange(self%x_local, low, high, ierr)
-        if (ierr /= 0) error stop "VecGetOwnershipRange failed"
-
-        call ISCreateStride( &
-            PETSC_COMM_SELF, high - low, low, 1, &
-            xis_localVec, ierr)
-        if (ierr /= 0) error stop "ISCreateStride failed"
-
-        call VecScatterCreate( &
-            self%x_globalOnZero, xis_localVec, &
-            self%x_local, xis_localVec, &
-            scatterx, ierr)
-        if (ierr /= 0) error stop "VecScatterCreate failed"
-
-        call VecScatterBegin( &
-            scatterx, &
-            self%x_globalOnZero, self%x_local, &
-            INSERT_VALUES, SCATTER_FORWARD, ierr)
-        if (ierr /= 0) error stop "VecScatterBegin failed"
-
-        call VecScatterEnd( &
-            scatterx, &
-            self%x_globalOnZero, self%x_local, &
-            INSERT_VALUES, SCATTER_FORWARD, ierr)
-        if (ierr /= 0) error stop "VecScatterEnd failed"
-
-        if (rank == 0) then
-            write(*,*) "LHS vector redistribution complete"
-        end if
-
-        call ISDestroy(xis_localVec, ierr)
-        call VecScatterDestroy(scatterx, ierr)
-
-    end subroutine reset_lhs
-
-
-    !=======================================================================
-    ! Gather the distributed solution onto rank zero and copy the solution
-    ! into the phi and psi arrays.
-    !=======================================================================
-    subroutine get_lhsOnZero(self, nx, ny, phi, psi)
-        ! Gather the distributed solution and unpack phi and psi on rank zero.
-
-        class(linearSystemMat), intent(in) :: self
-
-        integer, intent(in) :: nx
-        integer, intent(in) :: ny
-
-        real(kind=real_kind), intent(out) :: phi(nx, ny)
-        real(kind=real_kind), intent(out) :: psi(nx, ny)
-
-        Vec        :: sol_globalOnZero
-        VecScatter :: gather
-
-        PetscInt :: globalSize
-
-        PetscScalar, pointer :: collected_xPointer(:)
-
-        nullify(collected_xPointer)
-
-        ! Gather the distributed solution into a sequential vector on rank 0.
-        call VecScatterCreateToZero( &
-            self%x_local, gather, sol_globalOnZero, ierr)
-        if (ierr /= 0) error stop "VecScatterCreateToZero failed"
-
-        call VecScatterBegin( &
-            gather, &
-            self%x_local, sol_globalOnZero, &
-            INSERT_VALUES, SCATTER_FORWARD, ierr)
-        if (ierr /= 0) error stop "Solution VecScatterBegin failed"
-
-        call VecScatterEnd( &
-            gather, &
-            self%x_local, sol_globalOnZero, &
-            INSERT_VALUES, SCATTER_FORWARD, ierr)
-        if (ierr /= 0) error stop "Solution VecScatterEnd failed"
-
-        if (rank == 0) then
-
-            write(*,*) "Solution gather complete"
-
-            call VecGetSize(sol_globalOnZero, globalSize, ierr)
-            if (ierr /= 0) error stop "VecGetSize failed"
-
-            write(*,*) "Global solution-vector size:", globalSize
-
-            if (globalSize /= 2 * nx * ny) then
-
-                write(*,*) "Unexpected solution-vector size"
-                write(*,*) "Expected:", 2 * nx * ny
-                write(*,*) "Received:", globalSize
-
-                error stop "Incorrect solution-vector size"
-
-            end if
-
-            call VecGetArrayRead( &
-                sol_globalOnZero, collected_xPointer, ierr)
-            if (ierr /= 0) error stop "VecGetArrayRead failed"
-
-            phi = reshape( &
-                real( &
-                    collected_xPointer(1:nx * ny), &
-                    kind=real_kind), &
-                [nx, ny])
-
-            psi = reshape( &
-                real( &
-                    collected_xPointer(nx * ny + 1:2 * nx * ny), &
-                    kind=real_kind), &
-                [nx, ny])
-
-            call VecRestoreArrayRead( &
-                sol_globalOnZero, collected_xPointer, ierr)
-            if (ierr /= 0) error stop "VecRestoreArrayRead failed"
-
-        end if
-
-        call VecScatterDestroy(gather, ierr)
-        call VecDestroy(sol_globalOnZero, ierr)
-
-    end subroutine get_lhsOnZero
-
-
-    !=======================================================================
     ! Distributed C-grid operator and vector assembly.
     !=======================================================================
-    subroutine regional_rows(self, nx, ny, dx, dy, lat, wet, first, last, n_u, base_rows, scale)
-        ! Nonperiodic faces join active centers, including land when filled.
-        ! Psi lives on fully active squares. Its zero extension to inactive cells
-        ! and perimeter makes the rotational part tangent to those boundaries.
-        ! LSQR from zero leaves unused columns and constant phi modes at zero.
+    subroutine face_rows(self,nx,ny,dx,lat,wet,first,last,n_u)
+        ! Both C-output paths use exactly the same face geometry. Exterior
+        ! and dry corners have zero streamfunction; global longitude wraps.
         class(linearSystemMat), intent(inout) :: self
-        integer, intent(in) :: nx, ny
-        real(real_kind), intent(in) :: dx(nx,ny), dy(nx,ny), lat(nx,ny), scale
-        type(fv_face) :: face
+        integer, intent(in) :: nx,ny
+        real(real_kind), intent(in) :: dx(nx,ny),lat(nx,ny)
         logical, intent(in) :: wet(nx,ny)
-        PetscInt, intent(in) :: first, last, n_u, base_rows
-        PetscInt :: row, q, i, j, di, dj, a, b, corner
+        PetscInt, intent(in) :: first,last,n_u
+        PetscInt :: row,q,i,j,ip,jp,im,jm,a,b,nu
+        logical :: periodic,east
         logical, allocatable :: interior(:,:)
-        real(real_kind) :: grad, rot
+        real(real_kind) :: grad,rot
+        type(fv_face) :: face
+        periodic=config%domain_type=='global'
+        nu=merge(nx,nx-1,periodic)
         allocate(interior(0:nx,0:ny))
-        interior = .false.
-        interior(1:nx-1,1:ny-1) = wet(:nx-1,:ny-1) .and. wet(2:,:ny-1) .and. wet(:nx-1,2:) .and. wet(2:,2:)
-        do row = first, last-1
-            if (row >= base_rows) then
-                call MatSetValue(self%A, row, row-base_rows, sqrt(dble(config%regularization)), ADD_VALUES, ierr)
-                if (ierr /= 0) error stop 'regional penalty insertion failed'
-                cycle
-            endif
-            if (row < n_u) then
-                i = mod(row,nx-1)+1
-                j = row/(nx-1)+1
-                di = 1
-                dj = 0
-                grad = scale/dx(i,j)
-                rot = scale/dy(i,j)
+        interior=.false.
+        interior(1:nx-1,1:ny-1)=wet(:nx-1,:ny-1).and.wet(2:,:ny-1).and.wet(:nx-1,2:).and.wet(2:,2:)
+        if (periodic) interior(nx,1:ny-1)=.true.
+        do row=first,last-1
+            east=row<n_u
+            if (east) then
+                i=mod(row,nu)+1; j=row/nu+merge(2,1,periodic)
+                ip=mod(i,nx)+1; jp=j
+                im=i; jm=j-1
             else
-                q = row-n_u
-                i = mod(q,nx)+1
-                j = q/nx+1
-                di = 0
-                dj = 1
-                grad = scale/dy(i,j)
-                rot = -scale/(0.5_real_kind*(dx(i,j)+dx(i,j+1)))
+                q=row-n_u
+                i=mod(q,nx)+1; j=q/nx+1
+                ip=i; jp=j+1
+                im=i-1; jm=j
+                if (periodic.and.im==0) im=nx
             endif
-            if (.not. (wet(i,j) .and. wet(i+di,j+dj))) cycle
-            if (config%discretization == 'finite_volume') then
-                face = regional_fv_face(lat(i,:),dx(i,j),j,row<n_u)
-                grad = face%weight/face%distance
-                rot = merge(1,-1,row<n_u)*face%weight/face%length
-            endif
-            a = (j-1)*nx+i-1
-            b = a+di+nx*dj
-            corner = nx*ny+a
-            call MatSetValue(self%A, row, a, grad, ADD_VALUES, ierr)
-            call MatSetValue(self%A, row, b, -grad, ADD_VALUES, ierr)
-            if (interior(i,j)) call MatSetValue(self%A, row, corner, rot, ADD_VALUES, ierr)
-            if (interior(i-dj,j-di)) &
-                call MatSetValue(self%A, row, corner-dj-nx*di, -rot, ADD_VALUES, ierr)
-            if (ierr /= 0) error stop 'regional face insertion failed'
+            if (.not.(wet(i,j).and.wet(ip,jp))) cycle
+            face=cgrid_face(lat(i,:),dx(i,j),j,east,nx)
+            grad=face%weight/face%distance
+            rot=merge(1,-1,east)*face%weight/face%length
+            a=(j-1)*nx+i-1
+            b=(jp-1)*nx+ip-1
+            ! A pole is a single physical point. Share its phi column across
+            ! meridians instead of penalizing differences between copies.
+            if (periodic.and.j==1) a=0
+            if (periodic.and.jp==ny) b=(ny-1)*nx
+            call MatSetValue(self%A,row,a,grad,ADD_VALUES,ierr)
+            call MatSetValue(self%A,row,b,-grad,ADD_VALUES,ierr)
+            if (interior(i,j)) call MatSetValue(self%A,row,nx*(ny+j-1)+i-1,rot,ADD_VALUES,ierr)
+            if (interior(im,jm)) call MatSetValue(self%A,row,nx*(ny+jm-1)+im-1,-rot,ADD_VALUES,ierr)
+            if (ierr/=0) error stop 'C-grid face insertion failed'
         end do
-    end subroutine regional_rows
-
-    ! Apply identical global velocity weights to the operator and RHS for
-    ! LSQR and geometric MG. Nested CG/GAMG uses unnormalized rows.
-    logical function scaled_faces()
-        scaled_faces = config%solver_type == 'lsqr' .or. config%solver_type == 'mg'
-    end function
+    end subroutine
 
     subroutine anchor_regional(H, wet)
         ! A constant phi on each connected component and all unused slots
@@ -1113,16 +218,16 @@ contains
         logical, intent(in) :: regional,padded
         PetscInt :: m,n,lo,hi,row,col
         integer :: fs,cs,i,j,a,b,ix,iy,q
-        logical :: corner,native
+        logical :: corner,centered
         integer :: pad
         real(dbl_kind) :: x,y,w
         ! Rows and columns store phi first, then psi. The fine and coarse
         ! psi strides differ because regional correction grids omit padding.
         fs=fx-merge(1,0,regional.and..not.padded)
         cs=cx-merge(1,0,regional)
-        native=config%discretization=='native_a'
-        pad=merge(0,1,full_psi())
-        if (native) then
+        centered=collocated_a()
+        pad=merge(0,1,collocated_a())
+        if (centered) then
             fs=fx
             cs=cx
         endif
@@ -1139,7 +244,7 @@ contains
                 q=row-fx*fy
                 i=mod(q,fs)
                 j=q/fs
-                if (regional.and..not.native.and.i==fx-1) cycle
+                if (regional.and..not.centered.and.i==fx-1) cycle
                 x=(i+1.0d0)*cx/fx-1
                 y=(j+1.0d0)*cy/fy-1
                 if (.not.regional) y=(j+0.5d0)*(cy-1)/(fy-1)-0.5d0
@@ -1150,11 +255,11 @@ contains
                 y=(j+0.5d0)*cy/fy-0.5d0
                 if (.not.regional) y=dble(j)*(cy-1)/(fy-1)
             endif
-            if (native) then
-                ! Both native potentials are collocated, not half a cell apart.
-                x=dble(i)*cx/fx
-                y=dble(j)*(cy-1)/(fy-1)
-                if (regional) x=dble(i)*(cx-1)/(fx-1)
+            if (centered) then
+                ! D0^T D0 connects points two indices apart. Coarsen each
+                ! parity separately so MG can correct alternating errors.
+                x=dble(i/2)*((cx-1-mod(i,2))/2)/max(1,(fx-1-mod(i,2))/2)
+                y=dble(j/2)*((cy-1-mod(j,2))/2)/max(1,(fy-1-mod(j,2))/2)
             endif
             ! Regional psi is zero at perimeter corners; phi extends
             ! constantly. Global longitude wraps and phi includes both poles.
@@ -1162,11 +267,15 @@ contains
                 do a=floor(x),floor(x)+1
                     w=(1-abs(x-a))*(1-abs(y-b))
                     if (w==0) cycle
-                    if (regional.and.corner.and..not.native) then
+                    if (regional.and.corner.and..not.centered) then
                         if (a<0.or.a>=cs.or.b<0.or.b>=cy-1) cycle
                     endif
                     ix=merge(max(0,min(cx-1,a)),modulo(a,cx),regional)
                     iy=max(0,min(cy-1-merge(pad,0,corner),b))
+                    if (centered) then
+                        ix=2*a+mod(i,2)
+                        iy=2*b+mod(j,2)
+                    endif
                     col=merge(cx*cy+iy*cs,iy*cx,corner)+ix
                     call MatSetValue(P,row,col,w,ADD_VALUES,ierr)
                     if (ierr /= 0) error stop 'MG interpolation insertion failed'
@@ -1252,66 +361,54 @@ contains
         if (ierr /= 0) error stop 'GAMG threshold failed'
     end subroutine
 
-    logical function full_psi()
-        ! Only regional native A has a velocity pair and two potentials at every point.
-        full_psi = config%discretization == 'native_a' .and. config%domain_type == 'regional'
-    end function
-
-    subroutine native_equation(row,n_u,nx,ny,dx,dy,lat,i,j,cols,w,factor)
-        ! Use the same row normalization for A and b, including the polar cap.
+    subroutine centered_equation(row,n_u,nx,ny,dx,dy,i,j,cols,w,factor)
         integer, intent(in) :: row,n_u,nx,ny
-        real(real_kind), intent(in) :: dx(:,:),dy(:,:),lat(:,:)
-        integer, intent(out) :: i,j,cols(8)
-        real(real_kind), intent(out) :: w(8),factor
-        real(real_kind) :: width
-        logical :: global,east
+        real(real_kind), intent(in) :: dx(:,:),dy(:,:)
+        integer, intent(out) :: i,j,cols(4)
+        real(real_kind), intent(out) :: w(4),factor
+        logical :: global
         global=config%domain_type=='global'
-        east=row<n_u
         i=mod(row,nx)+1
-        j=merge(row,row-n_u,east)/nx+1
-        if (east.and.global) j=j+1
-        width=native_dx(dx(i,j),lat(i,:),j,nx,global)
-        call native_row(i,j,nx,ny,global,east,width,dy(i,j),cols,w)
-        factor=dy(i,j)
-        if (global.and.scaled_faces()) factor=1/sqrt(sum(w*w))
+        j=mod(row,n_u)/nx+1
+        if (global.and.(j==1.or.j==ny)) then
+            ! Pin the unused polar potential slots, not the singular wind.
+            cols=row
+            w=[1,0,0,0]
+            factor=0
+            return
+        endif
+        call centered_row(i,j,nx,ny,global,row<n_u,dx(i,j),dy(i,j),cols,w)
+        factor=sqrt(dx(i,j)*dy(i,j))
+        w=w*factor
     end subroutine
 
-    subroutine set_mat_cgrid(self, nx, ny, dx, dy, lat, wet)
+    subroutine set_mat(self, nx, ny, dx, dy, lat, wet)
         ! Assemble owned velocity, pole and gauge rows once per grid level, then configure the reusable PETSc solver.
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
         real(kind=real_kind), intent(in) :: dx(nx,ny), dy(nx,ny), lat(nx,ny)
-        PetscInt :: n_u, n_v, n_rows, base_rows, n_cols, first, last, row, q, i, j, ip, im
-        PetscInt :: phi_ij, phi_ipj, phi_ijp, psi_ij, psi_ijp, psi_ipj
-        PetscScalar :: value, dx_spherical, dy_spherical
-        real(kind=real_kind) :: dlat, dlon, scale_length, cosp, row_scale, row_norm
+        PetscInt :: n_u, n_v, n_rows, base_rows, n_cols, first, last, row, q, i, j
+        PetscInt :: phi_ij
+        real(real_kind) :: row_scale
         real(kind=dbl_kind) :: t_assembly
 
-        logical :: regional,native
-        integer :: cols(8),k
-        real(real_kind) :: w(8),factor
+        logical :: regional,centered
+        integer :: cols(4),k
+        real(real_kind) :: w(4),factor
         logical, intent(in) :: wet(nx,ny)
 
-        native = config%discretization == 'native_a'
-        if (native.and.any(.not.wet)) error stop 'native_a needs land filling on a masked grid'
+        centered = collocated_a()
+        if (centered.and.any(.not.wet)) error stop 'Collocated A-grid solves need land filling on a masked grid'
 
         regional = config%domain_type == 'regional'
-        ! Global longitude is periodic: retain one face per longitude cell
-        ! and wrap the final face/corner back to longitude one.
-        n_u = int(nx*(ny-2), kind=kind(n_u))
-        n_v = int(nx*(ny-1), kind=kind(n_v))
-        ! Add one periodic pole-consistency equation for every longitude at
-        ! each pole, plus two scalar gauge constraints.
-        base_rows = n_u + n_v + 2*nx + 2
-        if (regional) then
-            if (config%grid_type == 'C' .or. .not. (scaled_faces() .or. config%solver_type == 'cg_gamg')) &
-                error stop 'regional Helmholtz supports A-grid lsqr, mg or cg_gamg'
-            n_u = (nx-1)*ny
-            if (native) then
-                n_u=nx*ny
-                n_v=nx*ny
-            endif
-            base_rows = n_u + n_v
+        if (centered) then
+            n_u=nx*ny
+            n_v=nx*ny
+            base_rows=n_u+n_v
+        else
+            n_u=merge((nx-1)*ny,nx*(ny-2),regional)
+            n_v=nx*(ny-1)
+            base_rows=n_u+n_v+merge(0,2*nx,regional)
         endif
         n_rows = base_rows
         n_cols = nx*ny + n_v
@@ -1321,10 +418,6 @@ contains
         t_assembly = MPI_Wtime()
         self%nx = nx
         self%ny = ny
-        dlat = sum(lat(1,2:ny)-lat(1,1:ny-1)) / real(max(1,ny-1),real_kind)
-        dlon = 2.0_real_kind*acos(-1.0_real_kind) / real(nx,real_kind)
-        scale_length = real(radius,real_kind) * dlat
-
         if (config%verbose .and. rank == 0) &
             write(*,*) 'TRACE: ',trim(config%discretization),' matrix assembly start', nx, ny, n_rows, n_cols
 
@@ -1334,95 +427,28 @@ contains
         call MatSetUp(self%A, ierr)
         call MatGetOwnershipRange(self%A, first, last, ierr)
 
-        if (regional.and..not.native) then
-            call regional_rows(self, nx, ny, dx, dy, lat, wet, first, last, n_u, base_rows, scale_length)
-        else
+        if (.not.centered) then
+            call face_rows(self,nx,ny,dx,lat,wet,first,min(last,n_u+n_v),n_u)
+            first=max(first,n_u+n_v)
+        endif
         do row = first, last-1
-            if (native.and.row<n_u+n_v) then
-                call native_equation(row,n_u,nx,ny,dx,dy,lat,i,j,cols,w,factor)
-                do k=1,8
+            if (centered.and.row<n_u+n_v) then
+                call centered_equation(row,n_u,nx,ny,dx,dy,i,j,cols,w,factor)
+                do k=1,4
                     if (w(k)==0) cycle
-                    call MatSetValue(self%A,row,cols(k),factor*w(k),ADD_VALUES,ierr)
-                    if (ierr/=0) error stop 'native velocity row insertion failed'
+                    call MatSetValue(self%A,row,cols(k),w(k),ADD_VALUES,ierr)
+                    if (ierr/=0) error stop 'A-grid velocity row insertion failed'
                 end do
-            else if (row < n_u) then
-                q = row
-                i = mod(q, nx) + 1
-                j = q/nx + 2
-                cosp = cos(lat(i,j))
-                dx_spherical = real(radius,real_kind) * cosp * dlon
-                dy_spherical = real(radius,real_kind) * dlat
-                row_scale = 1.0_real_kind
-                if (scaled_faces()) then
-                    row_norm = sqrt(2.0_real_kind * ((scale_length/dx_spherical)**2 + &
-                                                     (scale_length/dy_spherical)**2))
-                    row_scale = 1.0_real_kind / row_norm
-                endif
-                ip = mod(i,nx) + 1
-                phi_ij = (i-1) + (j-1)*nx
-                phi_ipj = (ip-1) + (j-1)*nx
-                psi_ij = nx*ny + (i-1) + (j-2)*nx
-                psi_ijp = nx*ny + (i-1) + (j-1)*nx
-                value = row_scale * scale_length/dx_spherical
-                call MatSetValue(self%A, row, phi_ij, value, ADD_VALUES, ierr)
-                value = -row_scale * scale_length/dx_spherical
-                call MatSetValue(self%A, row, phi_ipj, value, ADD_VALUES, ierr)
-                value = -row_scale * scale_length/dy_spherical
-                call MatSetValue(self%A, row, psi_ij, value, ADD_VALUES, ierr)
-                value = row_scale * scale_length/dy_spherical
-                call MatSetValue(self%A, row, psi_ijp, value, ADD_VALUES, ierr)
-            else if (row < n_u+n_v) then
-                q = row-n_u
-                i = mod(q, nx) + 1
-                j = q/nx + 1
-                cosp = cos(0.5_real_kind*(lat(i,j) + lat(i,j+1)))
-                dx_spherical = real(radius,real_kind) * cosp * dlon
-                dy_spherical = real(radius,real_kind) * dlat
-                row_scale = 1.0_real_kind
-                if (scaled_faces()) then
-                    row_norm = sqrt(2.0_real_kind * ((scale_length/dx_spherical)**2 + &
-                                                     (scale_length/dy_spherical)**2))
-                    row_scale = 1.0_real_kind / row_norm
-                endif
-                im = mod(i-2+nx,nx) + 1
-                ip = mod(i,nx) + 1
-                phi_ij = (i-1) + (j-1)*nx
-                phi_ijp = (i-1) + j*nx
-                psi_ij = nx*ny + (im-1) + (j-1)*nx
-                psi_ipj = nx*ny + (i-1) + (j-1)*nx
-                value = row_scale * scale_length/dy_spherical
-                call MatSetValue(self%A, row, phi_ij, value, ADD_VALUES, ierr)
-                value = -row_scale * scale_length/dy_spherical
-                call MatSetValue(self%A, row, phi_ijp, value, ADD_VALUES, ierr)
-                value = row_scale * scale_length/dx_spherical
-                call MatSetValue(self%A, row, psi_ij, value, ADD_VALUES, ierr)
-                value = -row_scale * scale_length/dx_spherical
-                call MatSetValue(self%A, row, psi_ipj, value, ADD_VALUES, ierr)
-            else if (.not.regional.and.row < n_u+n_v+2*nx) then
+            else if (row < base_rows-2) then
                 q = row-n_u-n_v
-                i = mod(q,nx) + 1
-                if (q < nx) then
-                    ! South-pole longitude differences must vanish.
-                    phi_ij = (i-1)
-                    phi_ipj = mod(i,nx)
-                else
-                    ! North-pole longitude differences must vanish.
-                    phi_ij = (i-1) + (ny-1)*nx
-                    phi_ipj = mod(i,nx) + (ny-1)*nx
-                endif
-                row_scale = 1.0_real_kind
-                if (scaled_faces()) then
-                    row_scale = config%pole_constraint_weight/sqrt(2.0_real_kind)
-                endif
-                call MatSetValue(self%A, row, phi_ij, dble(row_scale), ADD_VALUES, ierr)
-                call MatSetValue(self%A, row, phi_ipj, -dble(row_scale), ADD_VALUES, ierr)
+                ! Pin unused polar copies; the last two rows fix the gauges.
+                phi_ij=1+mod(q,nx-1)+(q/(nx-1))*(ny-1)*nx
+                call MatSetValue(self%A,row,phi_ij,1.0d0,ADD_VALUES,ierr)
             else if (.not.regional.and.row == base_rows-2) then
-                row_scale = 1.0_real_kind
-                if (scaled_faces()) row_scale = config%pole_constraint_weight
+                row_scale = config%pole_constraint_weight
                 call MatSetValue(self%A, row, int(0,kind=kind(row)), dble(row_scale), ADD_VALUES, ierr)
             else if (.not.regional.and.row == base_rows-1) then
-                row_scale = 1.0_real_kind
-                if (scaled_faces()) row_scale = config%pole_constraint_weight
+                row_scale = config%pole_constraint_weight
                 call MatSetValue(self%A, row, int(nx*ny,kind=kind(row)), dble(row_scale), ADD_VALUES, ierr)
             else if (trim(adjustl(config%solver_type)) == 'lsqr' .and. config%regularization > 0.0_real_kind) then
                 q = row - base_rows
@@ -1432,7 +458,6 @@ contains
             endif
             if (ierr /= 0) error stop 'Helmholtz matrix value insertion failed'
         end do
-        endif
         call MatAssemblyBegin(self%A, MAT_FINAL_ASSEMBLY, ierr)
         call MatAssemblyEnd(self%A, MAT_FINAL_ASSEMBLY, ierr)
         if (config%verbose .and. rank == 0) write(*,'(A,F10.3,A)') &
@@ -1446,7 +471,7 @@ contains
             call MatTransposeMatMult(self%A, self%A, MAT_INITIAL_MATRIX, PETSC_DEFAULT_REAL, self%normalA, ierr)
             if (ierr /= 0) error stop 'MatTransposeMatMult failed'
             self%normalA_ready = .true.
-            if (regional .and. .not.native .and. config%regularization == 0) &
+            if (regional .and. .not.centered .and. config%regularization == 0) &
                 call anchor_regional(self%normalA,wet)
             if (config%regularization > 0.0_real_kind) then
                 call MatShift(self%normalA, dble(config%regularization), ierr)
@@ -1510,9 +535,9 @@ contains
         call KSPSetFromOptions(self%ksp, ierr)
         if (ierr /= 0) error stop 'KSPSetFromOptions failed'
 
-    end subroutine set_mat_cgrid
+    end subroutine set_mat
 
-    subroutine set_rhs_cgrid(self, nx, ny, centerDx, centerDy, lat, uvel, vvel, wet)
+    subroutine set_rhs(self, nx, ny, centerDx, centerDy, lat, uvel, vvel, wet)
         ! Rank zero packs the requested grid layout. All ranks assemble b and, for CG, form transpose(A) b.
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
@@ -1520,101 +545,44 @@ contains
         real(kind=real_kind), intent(in) :: uvel(:,:), vvel(:,:)
         real(kind=real_kind), allocatable :: u_c(:,:), v_c(:,:)
         logical, intent(in) :: wet(nx,ny)
-        integer :: order
         logical :: periodic
         PetscInt :: n_u, n_v, row, i, j, q, u_stride
-        real(kind=real_kind) :: dlat, scale_length, dlon, cosp, dx_spherical, dy_spherical
-        real(kind=real_kind) :: row_scale, row_norm
         real(kind=dbl_kind) :: t_rhs
-
-        integer :: first_u, last_u,cols(8)
-        real(real_kind) :: w(8),factor,wind
+        integer :: first_u,cols(4)
+        real(real_kind) :: w(4),factor,wind
         type(fv_face) :: face
-        ! Start with the staggered counts. Regional native A instead fits both
-        ! components at every center, including the filled land points.
         periodic = config%domain_type == 'global'
-        first_u = merge(2,1,periodic)
-        last_u = merge(ny-1,ny,periodic)
-        u_stride = merge(nx,nx-1,periodic)
-        n_u = u_stride*(last_u-first_u+1)
-        n_v = nx*(ny-1)
         t_rhs = MPI_Wtime()
-        dlat = sum(lat(1,2:ny)-lat(1,1:ny-1)) / real(max(1,ny-1),real_kind)
-        scale_length = real(radius,real_kind) * dlat
-        dlon = 2.0_real_kind*acos(-1.0_real_kind) / real(nx,real_kind)
-        if (config%discretization=='native_a') then
-            if (rank==0) then
-                if (.not.periodic) then
-                    n_u=nx*ny
-                    n_v=nx*ny
-                endif
-                do row=0,n_u+n_v-1
-                    call native_equation(row,n_u,nx,ny,centerDx,centerDy,lat,i,j,cols,w,factor)
-                    wind=merge(uvel(i,j),vvel(i,j),row<n_u)
-                    call VecSetValue(self%y_local,row,factor*wind,INSERT_VALUES,ierr)
-                    if (ierr/=0) error stop 'native velocity RHS insertion failed'
-                end do
-            endif
+        if (rank==0.and.collocated_a()) then
+            n_u=nx*ny
+            do row=0,2*n_u-1
+                call centered_equation(row,n_u,nx,ny,centerDx,centerDy,i,j,cols,w,factor)
+                wind=merge(uvel(i,j),vvel(i,j),row<n_u)
+                call VecSetValue(self%y_local,row,factor*wind,INSERT_VALUES,ierr)
+                if (ierr/=0) error stop 'A-grid velocity RHS insertion failed'
+            end do
         else if (rank==0) then
-            allocate(u_c(nx,ny), v_c(nx,ny-1),source=0.0_real_kind)
-            if (trim(adjustl(config%grid_type)) == 'C') then
-                u_c = uvel(1:nx,1:ny)
-                v_c = vvel(1:nx,1:ny-1)
-            else
-                order = config%velocity_interpolation_order
-                do j = first_u, last_u
-                    u_c(:u_stride,j) = midpoints(uvel(:,j),wet(:,j),order,periodic)
-                end do
-                do i = 1, nx
-                    v_c(i,:) = midpoints(vvel(i,:),wet(i,:),order,.false.)
-                end do
-            endif
-            do q=0,n_u-1
-                i = mod(q,u_stride)+1
-                j = q/u_stride+first_u
-                if (.not. periodic) then
-                    if (.not. (wet(i,j) .and. wet(i+1,j))) cycle
+            first_u=merge(2,1,periodic)
+            u_stride=merge(nx,nx-1,periodic)
+            n_u=u_stride*merge(ny-2,ny,periodic)
+            n_v=nx*(ny-1)
+            allocate(u_c(u_stride,ny),v_c(nx,ny-1))
+            call input_faces(uvel,vvel,wet,u_c,v_c)
+            do row=0,n_u+n_v-1
+                if (row<n_u) then
+                    i=mod(row,u_stride)+1; j=row/u_stride+first_u
+                    if (.not.(wet(i,j).and.wet(mod(i,nx)+1,j))) cycle
+                    wind=u_c(i,j)
+                else
+                    q=row-n_u
+                    i=mod(q,nx)+1; j=q/nx+1
+                    if (.not.(wet(i,j).and.wet(i,j+1))) cycle
+                    wind=v_c(i,j)
                 endif
-                row_scale = 1.0_real_kind
-                if (periodic .and. scaled_faces()) then
-                    cosp = cos(lat(i,j))
-                    dx_spherical = real(radius,real_kind) * cosp * dlon
-                    dy_spherical = real(radius,real_kind) * dlat
-                    row_norm = sqrt(2.0_real_kind * ((scale_length/dx_spherical)**2 + &
-                                                     (scale_length/dy_spherical)**2))
-                    row_scale = 1.0_real_kind / row_norm
-                endif
-                factor = row_scale*scale_length
-                if (config%discretization == 'finite_volume') then
-                    face = regional_fv_face(lat(i,:),centerDx(i,j),j,.true.)
-                    factor = face%weight
-                endif
-                call VecSetValue(self%y_local, q, dble(factor*u_c(i,j)), INSERT_VALUES, ierr)
+                face=cgrid_face(lat(i,:),centerDx(i,j),j,row<n_u,nx)
+                call VecSetValue(self%y_local,row,face%weight*wind,INSERT_VALUES,ierr)
+                if (ierr/=0) error stop 'C-grid velocity RHS insertion failed'
             end do
-            do q=0,n_v-1
-                i = mod(q,nx)+1
-                j = q/nx+1
-                if (.not. periodic) then
-                    if (.not. (wet(i,j) .and. wet(i,j+1))) cycle
-                endif
-                row = n_u+q
-                row_scale = 1.0_real_kind
-                if (periodic .and. scaled_faces()) then
-                    cosp = cos(0.5_real_kind*(lat(i,j) + lat(i,j+1)))
-                    dx_spherical = real(radius,real_kind) * cosp * dlon
-                    dy_spherical = real(radius,real_kind) * dlat
-                    row_norm = sqrt(2.0_real_kind * ((scale_length/dx_spherical)**2 + &
-                                                     (scale_length/dy_spherical)**2))
-                    row_scale = 1.0_real_kind / row_norm
-                endif
-                factor = row_scale*scale_length
-                if (config%discretization == 'finite_volume') then
-                    face = regional_fv_face(lat(i,:),centerDx(i,j),j,.false.)
-                    factor = face%weight
-                endif
-                call VecSetValue(self%y_local, row, dble(factor*v_c(i,j)), INSERT_VALUES, ierr)
-            end do
-
         endif
         call VecAssemblyBegin(self%y_local, ierr)
         call VecAssemblyEnd(self%y_local, ierr)
@@ -1626,9 +594,9 @@ contains
         endif
         if (config%verbose .and. rank == 0) write(*,'(A,F10.3,A)') 'PROFILE RHS assembly: ', MPI_Wtime()-t_rhs, ' s'
         if (allocated(u_c)) deallocate(u_c,v_c)
-    end subroutine set_rhs_cgrid
+    end subroutine set_rhs
 
-    subroutine reset_rhs_cgrid(self, nx, ny, centerDx, centerDy, lat, uvel, vvel, wet)
+    subroutine reset_rhs(self, nx, ny, centerDx, centerDy, lat, uvel, vvel, wet)
         ! Clear all rows, including constraints without data, before loading the next field.
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
@@ -1636,10 +604,10 @@ contains
         real(kind=real_kind), intent(in) :: uvel(:,:), vvel(:,:)
         logical, intent(in) :: wet(nx,ny)
         call VecSet(self%y_local, 0.0d0, ierr)
-        call set_rhs_cgrid(self, nx, ny, centerDx, centerDy, lat, uvel, vvel, wet)
-    end subroutine reset_rhs_cgrid
+        call set_rhs(self, nx, ny, centerDx, centerDy, lat, uvel, vvel, wet)
+    end subroutine reset_rhs
 
-    subroutine set_lhs_cgrid(self, nx, ny, phi, psi)
+    subroutine set_lhs(self, nx, ny, phi, psi)
         ! Pack phi then psi from rank zero into the distributed initial guess.
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
@@ -1647,8 +615,8 @@ contains
         integer :: i, j, q
         PetscInt :: nphi
 
-        ! Use exactly the column layout of set_mat_cgrid/get_lhsOnZero_cgrid.
-        ! Only the regional native A layout includes the last psi row.
+        ! Use exactly the column layout of set_mat/get_lhsOnZero.
+        ! Only the collocated A layout includes the last psi row.
         call VecSet(self%x_local, 0.0d0, ierr)
         nphi = int(nx*ny, kind=kind(nphi))
         if (rank == 0) then
@@ -1656,23 +624,23 @@ contains
                 do i=1,nx
                     q = (i-1) + (j-1)*nx
                     call VecSetValue(self%x_local, q, dble(phi(i,j)), INSERT_VALUES, ierr)
-                    if (j < ny.or.full_psi()) call VecSetValue(self%x_local, nphi+q, dble(psi(i,j)), INSERT_VALUES, ierr)
+                    if (j < ny.or.collocated_a()) call VecSetValue(self%x_local, nphi+q, dble(psi(i,j)), INSERT_VALUES, ierr)
                 end do
             end do
         endif
         call VecAssemblyBegin(self%x_local, ierr)
         call VecAssemblyEnd(self%x_local, ierr)
-    end subroutine set_lhs_cgrid
+    end subroutine set_lhs
 
-    subroutine reset_lhs_cgrid(self, nx, ny, phi, psi)
+    subroutine reset_lhs(self, nx, ny, phi, psi)
         ! Replace the previous solution with this level's zero or interpolated starting potentials.
         class(linearSystemMat), intent(inout) :: self
         integer, intent(in) :: nx, ny
         real(kind=real_kind), intent(in) :: phi(:,:), psi(:,:)
-        call set_lhs_cgrid(self, nx, ny, phi, psi)
-    end subroutine reset_lhs_cgrid
+        call set_lhs(self, nx, ny, phi, psi)
+    end subroutine reset_lhs
 
-    subroutine get_lhsOnZero_cgrid(self, nx, ny, phi, psi)
+    subroutine get_lhsOnZero(self, nx, ny, phi, psi)
         ! Gather each rank's owned entries in global column order and unpack both potentials on rank zero.
         class(linearSystemMat), intent(in) :: self
         integer, intent(in) :: nx, ny
@@ -1724,7 +692,7 @@ contains
         if (ierr /= 0) error stop 'MPI_Gatherv solution failed'
 
         if (rank == 0) then
-            if (totalSize /= nx*(2*ny-merge(0,1,full_psi()))) error stop 'unexpected solution size'
+            if (totalSize /= nx*(2*ny-merge(0,1,collocated_a()))) error stop 'unexpected solution size'
             phi = 0.0_real_kind
             psi = 0.0_real_kind
             do j=1,ny
@@ -1732,8 +700,12 @@ contains
                     phi(i,j) = gathered((i-1)+(j-1)*nx+1)
                 end do
             end do
+            if (.not.collocated_a().and.config%domain_type=='global') then
+                phi(:,1)=phi(1,1)
+                phi(:,ny)=phi(1,ny)
+            endif
             offset = nx*ny
-            do j=1,ny-merge(0,1,full_psi())
+            do j=1,ny-merge(0,1,collocated_a())
                 do i=1,nx
                     psi(i,j) = gathered(offset+(i-1)+(j-1)*nx+1)
                 end do
@@ -1742,9 +714,9 @@ contains
         endif
 
         deallocate(localValues, localIndices, localPetscValues, recvcounts, displacements)
-    end subroutine get_lhsOnZero_cgrid
+    end subroutine get_lhsOnZero
 
-    subroutine del_mat_cgrid(self)
+    subroutine del_mat(self)
         ! Free one level's PETSc objects. Only CG-based solvers allocate the normal equations.
         class(linearSystemMat), intent(inout) :: self
         call MatDestroy(self%A, ierr)
@@ -1753,7 +725,7 @@ contains
         call VecDestroy(self%y_local, ierr)
         if (self%normalRhs_ready) call VecDestroy(self%normal_rhs, ierr)
         call KSPDestroy(self%ksp, ierr)
-    end subroutine del_mat_cgrid
+    end subroutine del_mat
 
     !=======================================================================
     ! Solve either the rectangular system (LSQR) or its normal equations (CG with MG or GAMG).

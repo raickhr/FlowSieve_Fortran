@@ -1,8 +1,7 @@
 """Generate or verify a small ERA5-layout solve with a known Helmholtz split.
 
 Use separate generation/verification invocations so Conda never launches MPI.
-The manufactured fields vanish near the polar closures, but include periodic
-checkerboard content that a centered derivative or midpoint average loses.
+The manufactured potentials vanish near both polar boundaries.
 """
 import argparse
 from pathlib import Path
@@ -10,33 +9,29 @@ from pathlib import Path
 import numpy as np
 from netCDF4 import Dataset
 
-from native_a_diagnostics import compatible_errors
+from helmholtz_diagnostics import centered_derivatives
 
 
 def fixture():
-    """Apply the biased operators as sums of centered and fourth differences."""
+    """Apply symmetric centered differences to two smooth potentials."""
     nx, ny = 96, 49
     lon = np.arange(nx) * 360 / nx
     lat = np.linspace(-90, 90, ny)
     x, y = np.deg2rad(lon), np.deg2rad(lat[:, None])
     window = np.maximum(np.cos(2*y), 0)**5
-    alternating = (-1.)**np.arange(nx)
-    phi = 1.e6 * window * (np.cos(3*x) + 0.05 * alternating)
-    psi = 1.e6 * window * (np.sin(5*x) - 0.03 * alternating)
+    phi = 1.e6 * window * np.cos(3*x)
+    psi = 1.e6 * window * np.sin(5*x)
     dx = 6370000 * np.cos(y) * (2*np.pi / nx)
     dy = 6370000 * np.pi / (ny-1)
 
-    def derivative(a, axis, sign):
-        left2, left, right, right2 = (np.roll(a, k, axis) for k in (2, 1, -1, -2))
-        centered = (left2 - 8*left + 8*right - right2) / 12
-        fourth = (left2 - 4*left + 6*a - 4*right + right2) / 12
-        return centered - sign * fourth
+    def derivative(a, axis):
+        return (np.roll(a, -1, axis) - np.roll(a, 1, axis)) / 2
 
     return lon, lat, {
-        "curlFree_u10": -derivative(phi, 1, 1) / dx,
-        "curlFree_v10": -derivative(phi, 0, 1) / dy,
-        "divFree_u10": derivative(psi, 0, -1) / dy,
-        "divFree_v10": -derivative(psi, 1, -1) / dx,
+        "curlFree_u10": -derivative(phi, 1) / dx,
+        "curlFree_v10": -derivative(phi, 0) / dy,
+        "divFree_u10": derivative(psi, 0) / dy,
+        "divFree_v10": -derivative(psi, 1) / dx,
     }
 
 
@@ -65,16 +60,16 @@ def verify(path):
     """Check each recovered part independently, not just their sum."""
     lon, lat, expected = fixture()
     with Dataset(path) as ds:
-        if ds.discretization != "native_a":
-            raise ValueError("Expected native_a output")
+        if ds.discretization != "centered_a":
+            raise ValueError("Expected centered_a output")
         result = {k: ds[k][0, ::-1, :].filled(np.nan) for k in expected}
     for key, ref in expected.items():
         err = np.max(np.abs(result[key][1:-1] - ref[1:-1]))
         print(key, "max absolute error (m/s)", err)
         np.testing.assert_array_less(err, 1.e-6)
-    div, curl = compatible_errors(result["divFree_u10"], result["divFree_v10"],
-                                  result["curlFree_u10"], result["curlFree_v10"],
-                                  np.deg2rad(lat), 2*np.pi/len(lon), 6370000, True)
+    grid = np.deg2rad(lat), 2*np.pi/len(lon), True
+    div = centered_derivatives(result["divFree_u10"], result["divFree_v10"], *grid)[0]
+    curl = centered_derivatives(result["curlFree_u10"], result["curlFree_v10"], *grid)[1]
     for a in (div, curl):
         np.testing.assert_array_less(np.nanmax(np.abs(a)), 1.e-15)
 

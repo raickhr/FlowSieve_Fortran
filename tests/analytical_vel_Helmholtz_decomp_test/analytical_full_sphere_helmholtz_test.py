@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate and verify a spherical ROMS C-grid Helmholtz fixture.
+"""Generate and verify full-sphere A- and C-grid Helmholtz fixtures.
 
 The fixture uses eastward/northward velocity components and keeps the ROMS
 staggering explicit:
@@ -25,11 +25,10 @@ from netCDF4 import Dataset
 
 # These entry points also run by absolute path from isolated case directories.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from diagnostic_plots import derivative_maps, velocity_maps, native_maps
-from native_a_diagnostics import report_native
-
-
-EARTH_RADIUS = 6_370_000.0
+from diagnostic_plots import case_heading, derivative_maps, velocity_maps
+from helmholtz_diagnostics import (
+    RADIUS as EARTH_RADIUS, centered_derivatives, diagnose_velocity, face_derivatives, weighted_stats,
+)
 
 
 def _coordinates(nx: int, ny: int) -> dict[str, np.ndarray]:
@@ -78,9 +77,7 @@ def _associated_legendre(n: int, m: int, x: np.ndarray) -> np.ndarray:
     return current
 
 
-def _analytic_fields(
-    coords: dict[str, np.ndarray], m: int, n: int
-) -> dict[str, np.ndarray]:
+def _analytic_fields(coords: dict[str, np.ndarray], m: int, n: int):
     """Create smooth real spherical-harmonic C-grid fields.
 
     Both scalar potentials use the real associated Legendre mode
@@ -107,17 +104,16 @@ def _analytic_fields(
 
     # Construct velocity from the same discrete C-grid operators used by the
     # Fortran test: phi is rho-centered and psi is psi-cornered.
-    u = np.zeros((len(coords["lon_u"]), len(coords["lat_u"])))
-    v = np.zeros((len(coords["lon_v"]), len(coords["lat_v"])))
     cos_lat = np.cos(coords["lat_rho"])
     cos_lat_safe = np.where(np.abs(cos_lat) > 1.0e-12, cos_lat, 1.0)
-    u += -(np.roll(phi_rho, -1, axis=0) - phi_rho) / (
+    cu = -(np.roll(phi_rho, -1, axis=0) - phi_rho) / (
         EARTH_RADIUS * cos_lat_safe[None, :] * dlon
     )
-    u[:, [0, -1]] = 0.0
-    u[:, 1:-1] += (psi_psi[:, 1:] - psi_psi[:, :-1]) / (EARTH_RADIUS * dlat)
-    v += -(phi_rho[:, 1:] - phi_rho[:, :-1]) / (EARTH_RADIUS * dlat)
-    v[:, :] += -(
+    cu[:, [0, -1]] = 0.0
+    du = np.zeros_like(cu)
+    du[:, 1:-1] = (psi_psi[:, 1:] - psi_psi[:, :-1]) / (EARTH_RADIUS * dlat)
+    cv = -(phi_rho[:, 1:] - phi_rho[:, :-1]) / (EARTH_RADIUS * dlat)
+    dv = -(
         psi_psi - np.roll(psi_psi, 1, axis=0)
     ) / (
         EARTH_RADIUS
@@ -128,6 +124,7 @@ def _analytic_fields(
     # Normalize the discrete C-grid velocity to a target peak component speed
     # of approximately 2 m/s.  This keeps the field physically sized while
     # preserving the exact discrete divergence/curl construction.
+    u, v = cu + du, cv + dv
     target_speed = 2.0
     peak_speed = max(float(np.max(np.abs(u))), float(np.max(np.abs(v))))
     velocity_scale = target_speed / peak_speed
@@ -139,6 +136,7 @@ def _analytic_fields(
         "psi_psi": psi_psi,
         "u": u,
         "v": v,
+        "parts": (du, dv, cu, cv),
         "velocity_scale": velocity_scale,
         "peak_speed": max(float(np.max(np.abs(u))), float(np.max(np.abs(v)))),
     }
@@ -201,6 +199,19 @@ def generate_fixture(
         ds.velocity_scale_factor = fields["velocity_scale"]
 
 
+COMPONENTS = ("u_eastward", "v_northward")
+PART_NAMES = tuple(part + "_" + name for part in ("divFree", "curlFree") for name in COMPONENTS)
+
+
+def _save_reference(ds, parts, scale):
+    """Store the manufactured split independently of the fitted potentials."""
+    for name, field in zip(PART_NAMES, parts):
+        dims = ds[name.split("_", 1)[1]].dimensions
+        var = ds.createVariable("exact_" + name, "f8", dims)
+        var[:, :, 0] = field.T * scale
+        var.units = "m s-1"
+
+
 def generate_production_fixture(
     input_path: Path, nx: int = 256, ny: int = 128,
     m: int = 4, n: int = 5, grid_type: str = "A"
@@ -219,7 +230,7 @@ def generate_production_fixture(
             ds.createDimension("eta_v", ny - 1)
             ds.createDimension("xi_v", nx)
             ds.createDimension("s_rho", 1)
-            ds.createDimension("time", 1)
+            ds.createDimension("ocean_time", 1)
             for name, data in (("lon_rho", np.rad2deg(lon_rho).T), ("lat_rho", np.rad2deg(lat_rho).T)):
                 var = ds.createVariable(name, "f8", ("eta", "xi"))
                 var[:] = data
@@ -236,12 +247,12 @@ def generate_production_fixture(
             z_var = ds.createVariable("s_rho", "f8", ("s_rho",))
             z_var[:] = 0.0
             z_var.units = "1"
-            time_var = ds.createVariable("ocean_time", "f8", ("time",))
+            time_var = ds.createVariable("ocean_time", "f8", ("ocean_time",))
             time_var[:] = 0.0
             time_var.units = "seconds since 2000-01-01 00:00:00"
             time_var.calendar = "standard"
-            u_var = ds.createVariable("u_eastward", "f8", ("eta_u", "xi_u", "time"))
-            v_var = ds.createVariable("v_northward", "f8", ("eta_v", "xi_v", "time"))
+            u_var = ds.createVariable("u_eastward", "f8", ("eta_u", "xi_u", "ocean_time"))
+            v_var = ds.createVariable("v_northward", "f8", ("eta_v", "xi_v", "ocean_time"))
             u_var[:, :, 0] = fields["u"].T
             v_var[:, :, 0] = fields["v"].T
             u_var.units = v_var.units = "m s-1"
@@ -250,22 +261,30 @@ def generate_production_fixture(
             ds.grid_type = "C"
             ds.spherical_harmonic_degree = n
             ds.spherical_harmonic_order = m
+            _save_reference(ds, fields["parts"], fields["velocity_scale"])
         return
 
     lon = np.linspace(0.0, 2.0 * np.pi, nx, endpoint=False)
-    lat = np.linspace(-0.5 * np.pi + 0.5 * np.pi / ny,
-                      0.5 * np.pi - 0.5 * np.pi / ny, ny)
+    lat = np.linspace(-0.5 * np.pi, 0.5 * np.pi, ny)
     lon2d, lat2d = np.meshgrid(lon, lat, indexing="ij")
     legendre = _associated_legendre(n, m, np.sin(lat2d))
     phi = legendre * np.cos(m * lon2d)
     psi = legendre * np.sin(m * lon2d)
     dlon = lon[1] - lon[0]
     dlat = lat[1] - lat[0]
-    radius = EARTH_RADIUS
-    u = -(np.roll(phi, -1, axis=0) - np.roll(phi, 1, axis=0)) / (2.0 * radius * np.cos(lat2d) * dlon)
-    u += (np.roll(psi, -1, axis=1) - np.roll(psi, 1, axis=1)) / (2.0 * radius * dlat)
-    v = -(np.roll(phi, -1, axis=1) - np.roll(phi, 1, axis=1)) / (2.0 * radius * dlat)
-    v -= (np.roll(psi, -1, axis=0) - np.roll(psi, 1, axis=0)) / (2.0 * radius * np.cos(lat2d) * dlon)
+    # Mirror the two potentials at the first and last fitted rows just as
+    # the centered operator does. The poles themselves are not fitted.
+    phi[:, 0], phi[:, -1] = phi[:, 1], -phi[:, -2]
+    psi[:, 0], psi[:, -1] = -psi[:, 1], psi[:, -2]
+    dx = EARTH_RADIUS * np.cos(lat2d) * dlon
+    dy = EARTH_RADIUS * dlat
+    cu = -(np.roll(phi, -1, axis=0) - np.roll(phi, 1, axis=0)) / (2 * dx)
+    cv = -(np.roll(phi, -1, axis=1) - np.roll(phi, 1, axis=1)) / (2 * dy)
+    du = (np.roll(psi, -1, axis=1) - np.roll(psi, 1, axis=1)) / (2 * dy)
+    dv = -(np.roll(psi, -1, axis=0) - np.roll(psi, 1, axis=0)) / (2 * dx)
+    for field in (du, dv, cu, cv):
+        field[:, [0, -1]] = 0.0
+    u, v = cu + du, cv + dv
     scale = 2.0 / max(float(np.max(np.abs(u))), float(np.max(np.abs(v))))
     u *= scale
     v *= scale
@@ -277,7 +296,7 @@ def generate_production_fixture(
         ds.createDimension("eta", ny)
         ds.createDimension("xi", nx)
         ds.createDimension("s_rho", 1)
-        ds.createDimension("time", 1)
+        ds.createDimension("ocean_time", 1)
         lon_var = ds.createVariable("lon_rho", "f8", ("eta", "xi"))
         lat_var = ds.createVariable("lat_rho", "f8", ("eta", "xi"))
         lon_var[:, :] = np.rad2deg(lon2d.T)
@@ -287,70 +306,29 @@ def generate_production_fixture(
         z_var = ds.createVariable("s_rho", "f8", ("s_rho",))
         z_var[:] = 0.0
         z_var.units = "1"
-        time_var = ds.createVariable("ocean_time", "f8", ("time",))
+        time_var = ds.createVariable("ocean_time", "f8", ("ocean_time",))
         time_var[:] = 0.0
         time_var.units = "seconds since 2000-01-01 00:00:00"
         time_var.calendar = "standard"
         for name, data in (("u_eastward", u), ("v_northward", v)):
-            var = ds.createVariable(name, "f8", ("eta", "xi", "time"))
+            var = ds.createVariable(name, "f8", ("eta", "xi", "ocean_time"))
             var[:, :, 0] = data.T
             var.units = "m s-1"
             var.long_name = name
         ds.spherical_harmonic_degree = n
         ds.spherical_harmonic_order = m
         ds.target_peak_velocity_m_s = 2.0
+        ds.grid_type = "A"
+        _save_reference(ds, (du, dv, cu, cv), scale)
+
 
 def _diagnostics(u: np.ndarray, v: np.ndarray, lon: np.ndarray,
                  lat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Compute conservative flux divergence and circulation curl on a C-grid."""
     dlon = lon[1] - lon[0]
-    if u.shape[0] == len(lon) - 1:
-        # Legacy standalone C-grid layout: u has nx-1 zonal faces and v has
-        # nx meridional faces.  The standalone executable uses this layout.
-        lat_psi = 0.5 * (lat[:-1] + lat[1:])
-        lat_south = lat_psi[:-1]
-        lat_north = lat_psi[1:]
-        dy_cell = EARTH_RADIUS * (lat_north - lat_south)
-        dx_south = EARTH_RADIUS * np.cos(lat_south) * dlon
-        dx_north = EARTH_RADIUS * np.cos(lat_north) * dlon
-        cell_area = EARTH_RADIUS**2 * dlon * (np.sin(lat_north) - np.sin(lat_south))
-        divergence = ((u[1:, 1:-1] - u[:-1, 1:-1]) * dy_cell[None, :]
-                      + v[1:-1, 1:] * dx_north[None, :]
-                      - v[1:-1, :-1] * dx_south[None, :]) / cell_area[None, :]
-        dy_v = EARTH_RADIUS * (lat[1:] - lat[:-1])
-        dx_south_curl = EARTH_RADIUS * np.cos(lat[:-1]) * dlon
-        dx_north_curl = EARTH_RADIUS * np.cos(lat[1:]) * dlon
-        dual_area = EARTH_RADIUS**2 * dlon * (np.sin(lat[1:]) - np.sin(lat[:-1]))
-        curl = ((v[1:, :] - v[:-1, :]) * dy_v[None, :]
-                + u[:, :-1] * dx_south_curl[None, :]
-                - u[:, 1:] * dx_north_curl[None, :]) / dual_area[None, :]
-        return divergence, curl
-    lat_psi = 0.5 * (lat[:-1] + lat[1:])
-    # rho-cell divergence: sum physical face fluxes and divide by the exact
-    # spherical cell area, matching calcCGridDivCurl in operators.F90.
-    lat_south = lat_psi[:-1]
-    lat_north = lat_psi[1:]
-    dy_cell = EARTH_RADIUS * (lat_north - lat_south)
-    dx_south = EARTH_RADIUS * np.cos(lat_south) * dlon
-    dx_north = EARTH_RADIUS * np.cos(lat_north) * dlon
-    cell_area = EARTH_RADIUS**2 * dlon * (np.sin(lat_north) - np.sin(lat_south))
-    divergence = (
-        (u - np.roll(u, 1, axis=0))[:, 1:-1] * dy_cell[None, :]
-        + v[:, 1:] * dx_north[None, :]
-        - v[:, :-1] * dx_south[None, :]
-    ) / cell_area[None, :]
-
-    # psi-corner curl: circulation around each dual cell divided by its area.
-    dy_v = EARTH_RADIUS * (lat[1:] - lat[:-1])
-    dx_south_curl = EARTH_RADIUS * np.cos(lat[:-1]) * dlon
-    dx_north_curl = EARTH_RADIUS * np.cos(lat[1:]) * dlon
-    dual_area = EARTH_RADIUS**2 * dlon * (np.sin(lat[1:]) - np.sin(lat[:-1]))
-    curl = (
-        (np.roll(v, -1, axis=0) - v) * dy_v[None, :]
-        + u[:, :-1] * dx_south_curl[None, :]
-        - u[:, 1:] * dx_north_curl[None, :]
-    ) / dual_area[None, :]
-    return divergence, curl
+    periodic = u.shape[0] == len(lon)
+    div, curl, _, _ = face_derivatives(u.T, v.T, lat, dlon, periodic=periodic)
+    return div.T, curl.T
 
 
 def _relative_l2(actual: np.ndarray, expected: np.ndarray) -> float:
@@ -398,20 +376,15 @@ def _check_split(lon, lat, u, v, parts, layout, plot_dir, tolerance):
         dx, dy, cx, cy = xv, y[1:-1], xu, yv
     else:
         ux = vx = dx = cx = x
-        uy = vy = dy = cy = y
-        u_index = v_index = np.s_[:, :]
+        uy = vy = y[1:-1]
+        dy = cy = y[2:-2]
+        u_index = v_index = np.s_[:, 1:-1]
 
     def derivatives(a, b):
         if staggered:
             return _diagnostics(a, b, lon, lat)
-        # Optional cell-centered fixture: use spherical flux and circulation
-        # derivatives, including the cos(latitude) metric inside d/dlat.
-        cosine = np.cos(lat)
-        def zonal(f):
-            return (np.roll(f, -1, axis=0) - np.roll(f, 1, axis=0)) / (2*(lon[1]-lon[0]))
-        div = zonal(a) + np.gradient(b*cosine, lat, axis=1)
-        curl = zonal(b) - np.gradient(a*cosine, lat, axis=1)
-        return div/(EARTH_RADIUS*cosine), curl/(EARTH_RADIUS*cosine)
+        div, curl, _, _ = centered_derivatives(a.T, b.T, lat, lon[1]-lon[0], periodic=True)
+        return div.T, curl.T
 
     original_div, original_curl = derivatives(u, v)
     metrics = {"peak_velocity_component_m_s": max(_stats(u)[1], _stats(v)[1])}
@@ -462,7 +435,7 @@ def _check_split(lon, lat, u, v, parts, layout, plot_dir, tolerance):
         derivative_maps(plot_dir / f"{prefix}decomposed_field_diagnostics.png", heading, [
             (dx, dy, original_div.T, div.T, div_rms),
             (cx, cy, original_curl.T, curl.T, curl_rms),
-        ], independent=not staggered)
+        ])
     if not relative <= tolerance:
         raise AssertionError(f"Reconstruction error {relative} exceeds {tolerance}")
     return metrics
@@ -481,26 +454,58 @@ def verify_fixture(path, tolerance, plot_dir=None):
 
 
 def verify_production_fixture(input_path, output_path, plot_dir, tolerance):
-    """Convert NetCDF records to (longitude, latitude) before computing derivatives."""
-    with Dataset(input_path) as ds:
-        lon, lat = (np.deg2rad(np.asarray(ds[k][:])) for k in ("lon_rho", "lat_rho"))
-        if lon.ndim == 2:
-            lon = lon[0, :]
-        if lat.ndim == 2:
-            lat = lat[:, 0]
-        u, v = (_read_cgrid_field(ds[name]) for name in ("u_eastward", "v_northward"))
-        layout = "C" if "eta_u" in ds["u_eastward"].dimensions else "A"
-    with Dataset(output_path) as ds:
-        parts = tuple(_read_cgrid_field(ds[part + "_" + component])
-                      for part in ("divFree", "curlFree")
-                      for component in ("u_eastward", "v_northward"))
-        native = getattr(ds, "discretization", "") == "native_a"
-    if native:
-        matched = report_native(*(a.T for a in parts), lat, lon[1]-lon[0], EARTH_RADIUS, True)
-        if plot_dir:
-            native_maps(plot_dir / "production_native_diagnostics.png", "Analytical",
-                        np.rad2deg(lon), np.rad2deg(lat), matched)
-    return _check_split(lon, lat, u, v, parts, layout, plot_dir, tolerance)
+    """Verify the transfer, discrete split and reconstruction on the actual solve grid."""
+    with Dataset(input_path) as src, Dataset(output_path) as dst:
+        x, y = (np.asarray(src[k][:]) for k in ("lon_rho", "lat_rho"))
+        if x.ndim == 2:
+            x = x[0, :]
+        if y.ndim == 2:
+            y = y[:, 0]
+        u, v = (_read_cgrid_field(src[name]) for name in COMPONENTS)
+        layout = "C" if v.shape[1] == len(y) - 1 else "A"
+        if layout != dst.input_grid:
+            raise ValueError("Input grid disagrees with the solver")
+        staggered = dst.output_grid == "C"
+        if staggered:
+            uf, vf = (_read_cgrid_field(dst["input_" + name]) for name in COMPONENTS)
+            if layout == "C":
+                np.testing.assert_array_equal(uf, u)
+                np.testing.assert_array_equal(vf, v)
+            elif dst.velocity_interpolation_order == 2:
+                np.testing.assert_allclose(uf, (u + np.roll(u, -1, axis=0)) / 2, atol=1e-14)
+                np.testing.assert_allclose(vf, (v[:, 1:] + v[:, :-1]) / 2, atol=1e-14)
+            u, v = uf, vf
+        parts = tuple(_read_cgrid_field(dst[k]) for k in PART_NAMES)
+        title = f"Analytical · {len(x)} × {len(y)}"
+        if "spherical_harmonic_order" in src.ncattrs():
+            title += f" · m={src.spherical_harmonic_order}, n={src.spherical_harmonic_degree}"
+        heading = case_heading(title, dst)
+        # Keep the original unweighted production regression in addition to
+        # the area-weighted results shared with ERA5 and ROMS.
+        legacy = _check_split(np.deg2rad(x), np.deg2rad(y), u, v, parts, dst.output_grid, None, tolerance)
+        legacy.pop("peak_velocity_component_m_s")
+        du, dv, cu, cv = parts
+        metrics = diagnose_velocity(x, y, (u.T, v.T), (du.T, dv.T), (cu.T, cv.T),
+                                    staggered=staggered, periodic=True, heading=heading, plot_dir=plot_dir)
+        if not metrics["reconstruction_relative_l2"] <= tolerance:
+            raise AssertionError("Area-weighted reconstruction exceeded tolerance")
+        # Interpolating the A-grid split does not preserve its discrete
+        # divergence and curl, so it is not a reference split for A → C.
+        if layout == dst.output_grid and "exact_" + PART_NAMES[0] in src.variables:
+            for name, actual in zip(PART_NAMES, parts):
+                expected = _read_cgrid_field(src["exact_" + name])
+                if actual.shape[1] == len(y):
+                    error = (actual - expected)[:, 1:-1]
+                    rows = y[1:-1]
+                else:
+                    error = actual - expected
+                    rows = (y[:-1] + y[1:]) / 2
+                rms, peak = weighted_stats(error, np.cos(np.deg2rad(rows)))
+                legacy[name + "_reference_rms_m_s"] = rms
+                legacy[name + "_reference_max_m_s"] = peak
+                if not peak <= tolerance * metrics["peak_velocity_component_m_s"]:
+                    raise AssertionError(f"{name} differs from the manufactured split by {peak} m/s")
+    return legacy
 
 
 def main() -> None:

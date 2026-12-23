@@ -1,4 +1,4 @@
-"""Check one ROMS record on its native RHO grid and plot wet-only errors."""
+"""Check one ROMS record on the saved A or C grid and plot wet-only errors."""
 
 import argparse
 import sys
@@ -9,51 +9,20 @@ from netCDF4 import Dataset
 
 # These entry points also run by absolute path from isolated case directories.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from diagnostic_plots import derivative_maps, velocity_maps, native_maps
-from native_a_diagnostics import report_native
-
-RADIUS = 6_370_000.0
+from diagnostic_plots import case_heading
+from helmholtz_diagnostics import RADIUS, diagnose_velocity
 
 
-def stats(field, weights):
-    """Area-weighted RMS and absolute maximum over a finite wet stencil."""
-    ok = np.isfinite(field)
-    if not ok.any():
-        raise ValueError("No valid wet stencil")
-    w = np.broadcast_to(weights, field.shape)[ok]
-    return np.sqrt(np.average(field[ok] ** 2, weights=w)), np.max(np.abs(field[ok]))
-
-
-def derivatives(u, v, lat, dlon):
-    """Flux divergence and circulation curl, without wrapping or crossing land.
-
-    All arrays are in (eta, xi) order. NaNs propagate from dry RHO points
-    through face averages. Divergence excludes the outermost RHO rows/columns;
-    curl uses dual cells bounded by adjacent RHO points.
-    """
-    uf = (u[:, 1:] + u[:, :-1]) / 2
-    vf = (v[1:] + v[:-1]) / 2
-    return face_derivatives(uf, vf, lat, dlon)
-
-
-def face_derivatives(uf, vf, lat, dlon):
-    """Apply the integral balances directly to the two staggered face arrays."""
-    mid = (lat[1:] + lat[:-1]) / 2
-    area = RADIUS**2 * dlon * np.diff(np.sin(mid), axis=0)
-    dual = RADIUS**2 * dlon * np.diff(np.sin(lat), axis=0)
-    div = (np.diff(uf[1:-1], axis=1) * RADIUS * np.diff(mid, axis=0)
-           + RADIUS * dlon * np.diff(vf[:, 1:-1] * np.cos(mid), axis=0)) / area
-    curl = (np.diff(vf, axis=1) * RADIUS * np.diff(lat, axis=0)
-            - RADIUS * dlon * np.diff(uf * np.cos(lat), axis=0)) / dual
-    return div, curl, area, dual
-
-
-def check_fv_faces(src, dst, names, tag):
+def check_fv_faces(src, dst, names, tag, title, plot_dir):
     """Compare saved C faces with the transferred input, without a round trip to RHO."""
-    x, y = src["lon_rho"][0, :].data, src["lat_rho"][:, 0].data
-    lat = np.deg2rad(y[:, None])
-    dlon = np.deg2rad((x[-1] - x[0]) / (len(x) - 1))
-    mid = (lat[:-1] + lat[1:]) / 2
+    x, y = (src[k][:].data for k in ("lon_rho", "lat_rho"))
+    if x.ndim == 2:
+        x = x[0, :]
+    if y.ndim == 2:
+        y = y[:, 0]
+    if dst.input_grid == "C" and "input_" + names[0] in src.variables:
+        # Reuse the saved A → C targets as a native C input.
+        names = tuple("input_" + name for name in names)
     wet = dst["wet_mask"][:].data == 1
     wu = wet[:, :-1] & wet[:, 1:]
     wv = wet[:-1] & wet[1:]
@@ -73,24 +42,25 @@ def check_fv_faces(src, dst, names, tag):
     u, v = (read("input_" + k, mask) for k, mask in zip(names, (wu, wv)))
     cu, cv = (read("curlFree_" + k, mask) for k, mask in zip(names, (wu, wv)))
     du, dv = (read("divFree_" + k, mask) for k, mask in zip(names, (wu, wv)))
-    if dst.velocity_interpolation_order == 2:
+    if dst.input_grid == "C":
+        for name, target, valid in zip(names, (u, v), (wu, wv)):
+            src_face = src[name][0].squeeze().astype(float).filled(np.nan)
+            np.testing.assert_array_equal(target[valid], src_face[valid])
+    elif dst.velocity_interpolation_order == 2:
         a, b = (src[k][0].squeeze().astype(float).filled(np.nan) for k in names)
         np.testing.assert_allclose(u, (a[:, :-1] + a[:, 1:]) / 2)
         np.testing.assert_allclose(v, (b[:-1] + b[1:]) / 2)
-    div, _, area, _ = face_derivatives(du, dv, lat, dlon)
-    _, curl, _, dual = face_derivatives(cu, cv, lat, dlon)
-    height = np.gradient(lat, axis=0)
-    for label, field, weight in [
-        ("divFree_divergence_s-1", div, area), ("curlFree_curl_s-1", curl, dual),
-        ("u_error_m_s", cu + du - u, np.cos(lat)*height),
-        ("v_error_m_s", cv + dv - v, np.cos(mid)*np.diff(lat, axis=0)),
-    ]:
-        rms, peak = stats(field, weight)
-        print(f"{tag}.face_{label} rms={rms:.8e} max={peak:.8e}")
+    diagnose_velocity(x, y, (u, v), (du, dv), (cu, cv), staggered=True, periodic=False,
+                      heading=title, plot_dir=plot_dir, tag=tag)
 
 
 def diagnose(src, dst, names, tag, title, plot_dir):
-    """Check one horizontal velocity pair and compare both components."""
+    """Use only derivatives matched to the saved velocity layout."""
+    title = case_heading(title, dst)
+    if dst.output_grid == "C":
+        return check_fv_faces(src, dst, names, tag, title, plot_dir)
+    if dst.discretization != "centered_a":
+        raise ValueError("Expected conservative centered A-grid output")
     x = src["lon_rho"][0, :].data
     y = src["lat_rho"][:, 0].data
     lat = np.deg2rad(y[:, None])
@@ -109,42 +79,25 @@ def diagnose(src, dst, names, tag, title, plot_dir):
             raise ValueError(f"Nonfinite wet values: {name}")
         return np.where(wet, values, np.nan)
 
-    for prefix in ("phi_", "psi_"):
-        read(dst, prefix + "_".join(names))
+    phi, psi = (read(dst, prefix + "_".join(names)) for prefix in ("phi_", "psi_"))
     u, v = (read(src, k) for k in names)
     cu, cv = (read(dst, "curlFree_" + k) for k in names)
     du, dv = (read(dst, "divFree_" + k) for k in names)
-    if getattr(dst, "discretization", "") == "native_a":
-        matched = report_native(du, dv, cu, cv, lat[:, 0], dlon, RADIUS, False, tag + ".")
-        if plot_dir:
-            native_maps(plot_dir / f"{tag}_native_diagnostics.png", title, x, y, matched)
-    ru, rv = cu + du, cv + dv
-    eu, ev = ru - u, rv - v
-    div, curl, area, dual = derivatives(u, v, lat, dlon)
-    div_err = derivatives(du, dv, lat, dlon)[0]
-    curl_err = derivatives(cu, cv, lat, dlon)[1]
-    print(f"{tag}: wet={wet.sum()} dry={(~wet).sum()} "
-          f"div_stencils={np.isfinite(div).sum()} curl_stencils={np.isfinite(curl).sum()}")
-    for label, field, w in [("u_error_m_s", eu, weights), ("v_error_m_s", ev, weights),
-                            ("divFree_divergence_s-1", div_err, area),
-                            ("curlFree_curl_s-1", curl_err, dual)]:
-        rms, peak = stats(field, w)
-        print(f"{tag}.{label} rms={rms:.8e} max={peak:.8e}")
-    urms, vrms = stats(eu, weights)[0], stats(ev, weights)[0]
-    relative = np.hypot(urms / stats(u, weights)[0], vrms / stats(v, weights)[0]) / np.sqrt(2)
-    print(f"{tag}.combined_rms_m_s={np.hypot(urms, vrms)/np.sqrt(2):.8e}")
-    print(f"{tag}.relative_l2={relative:.8e}")
-    if plot_dir:
-        velocity_maps(plot_dir / f"{tag}_velocity_reconstruction.png", title, [
-            (x, y, u, ru, urms), (x, y, v, rv, vrms),
-        ])
-        xc, yc = (x[1:] + x[:-1]) / 2, (y[1:] + y[:-1]) / 2
-        derivative_maps(plot_dir / f"{tag}_decomposed_field_diagnostics.png",
-                        title + " · independent finite-volume check", [
-            (x[1:-1], y[1:-1], div, div_err, stats(div_err, area)[0]),
-            (xc, yc, curl, curl_err, stats(curl_err, dual)[0]),
-        ], independent=True)
-    if not relative < 1:
+    # Independently verify that the saved split is the collocated D0
+    # of the saved potentials, not a face-to-center reconstruction.
+    dx = RADIUS * dlon * weights[1:-1]
+    dy = RADIUS * (lat[-1] - lat[0]) / (len(lat) - 1)
+    for field, potential, sign, axis in [(cu, phi, -1, 1), (cv, phi, -1, 0),
+                                         (du, psi, 1, 0), (dv, psi, -1, 1)]:
+        if axis == 1:
+            ref = (potential[1:-1, 2:] - potential[1:-1, :-2]) / (2 * dx)
+        else:
+            ref = (potential[2:, 1:-1] - potential[:-2, 1:-1]) / (2 * dy)
+        ok = np.isfinite(ref) & wet[1:-1, 1:-1]
+        np.testing.assert_allclose(field[1:-1, 1:-1][ok], sign * ref[ok], rtol=1e-10, atol=1e-12)
+    metrics = diagnose_velocity(x, y, (u, v), (du, dv), (cu, cv), staggered=False,
+                                periodic=False, heading=title, plot_dir=plot_dir, tag=tag)
+    if not metrics["reconstruction_relative_l2"] < 1:
         raise ValueError(f"{tag}: reconstruction no better than zero velocity")
 
 
@@ -155,14 +108,11 @@ def main():
     parser.add_argument("--plot-dir", type=Path, help="Omit to print metrics only.")
     args = parser.parse_args()
     with Dataset(args.input) as src, Dataset(args.output) as dst:
-        if getattr(dst, "output_grid", "") == "C":
-            for coord in ("s_rho", "ocean_time"):
-                np.testing.assert_allclose(dst[coord][:], src[coord][:], rtol=0, atol=1e-10)
-            check_fv_faces(src, dst, ("ubar_eastward", "vbar_northward"), "barotropic")
-            check_fv_faces(src, dst, ("u_eastward", "v_northward"), "sigma")
-            return
-        for coord in ("lon_rho", "lat_rho", "s_rho", "ocean_time"):
+        for coord in ("s_rho", "ocean_time"):
             np.testing.assert_allclose(dst[coord][:], src[coord][:], rtol=0, atol=1e-10)
+        if dst.output_grid == "A":
+            for coord in ("lon_rho", "lat_rho"):
+                np.testing.assert_allclose(dst[coord][:], src[coord][:], rtol=0, atol=1e-10)
         diagnose(src, dst, ("ubar_eastward", "vbar_northward"), "barotropic",
                  "ROMS · depth-averaged currents", args.plot_dir)
         diagnose(src, dst, ("u_eastward", "v_northward"), "sigma",

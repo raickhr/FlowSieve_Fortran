@@ -37,7 +37,7 @@ verbose      = .true.
 
 &solver
 ! Fit velocities at their original locations; do not interpolate winds.
-discretization = 'native_a'
+output_grid = 'A'
 solver_type    = 'mg'         ! CG with geometric multigrid V-cycles.
 ncoarse_levels = 3            ! Includes the original grid (factor 1).
 max_iterations = 20000        ! Outer CG iteration limit.

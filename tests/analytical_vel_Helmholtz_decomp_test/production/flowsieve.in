@@ -1,11 +1,11 @@
 &paths
 ! Analytical full-sphere production test paths.
-InputPath  = './input'
-OutputPath = './output'
+InputPath  = './INPUT'
+OutputPath = './OUTPUT'
 /
 
 &grid
-grid_type        = 'C'          ! Staggered C-grid input and output.
+grid_type        = 'A'          ! The launcher selects the grid pair per run.
 domain_type      = 'global'     ! Periodic longitude; full sphere.
 coordinate_units = 'degrees'
 longitude_name   = 'lon_rho'
@@ -34,8 +34,7 @@ verbose      = .true.
 /
 
 &solver
-! Fit velocities at their original locations; do not interpolate winds.
-discretization = 'native_c'
+output_grid = 'A'
 solver_type    = 'mg'         ! CG with geometric multigrid V-cycles.
 ncoarse_levels = 3            ! Includes the original grid (factor 1).
 max_iterations = 20000        ! Outer CG iteration limit.
@@ -51,7 +50,7 @@ num_iti_laplace_smooth = 10       ! Unused when land fill is disabled.
 /
 
 &fileList
-list_filenames = 'input.nc'           ! Generated analytical input file.
+list_filenames = 'analytical_test.nc'
 /
 
 &scalar2DList
@@ -64,11 +63,11 @@ list_filenames = 'input.nc'           ! Generated analytical input file.
 ! Vector components are paired by position: u_eastward <-> v_northward.
 list_vector2DX_fieldsNames = 'u_eastward'
 list_vector2DY_fieldsNames = 'v_northward'
-vector2DX_xcoord_names = 'lon_u'
+vector2DX_xcoord_names = 'lon_rho'
 vector2DX_ycoord_names = 'lat_rho'
 vector2DX_zcoord_names = ''
 vector2DY_xcoord_names = 'lon_rho'
-vector2DY_ycoord_names = 'lat_v'
+vector2DY_ycoord_names = 'lat_rho'
 vector2DY_zcoord_names = ''
 /
 

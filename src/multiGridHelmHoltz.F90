@@ -323,13 +323,13 @@ module multiGridHelmHoltz
                         wrk_phi = 0
                         wrk_psi = 0
                     else
-                        if (config%discretization == 'native_a') then
+                        if (collocated_a()) then
                             block
                                 integer :: cy,fy
                                 logical :: globe
                                 globe=config%domain_type=='global'
-                                cy=size(crs_psi,2)-merge(1,0,globe)
-                                fy=size(wrk_psi,2)-merge(1,0,globe)
+                                cy=size(crs_psi,2)
+                                fy=size(wrk_psi,2)
                                 associate(c=>multiGrid(i-1),f=>multiGrid(i))
                                     call prolong_latlon(c%lon(:,1),c%lat(1,:),crs_phi,c%active,f%lon(:,1), &
                                         f%lat(1,:),wrk_phi,config%coarse_interpolation_order,globe)
@@ -431,7 +431,7 @@ module multiGridHelmHoltz
                                     psi2D_fields(:,:, counter), &
                                     max_Iter, rel_Tol, abs_Tol, div_Tol)
 
-                if (taskid == 0 .and. .not. (config%discretization == 'finite_volume' .and. config%output_grid == 'C')) then
+                if (taskid == 0 .and. collocated_a()) then
                     call getPolTorVelFD(psi2D_fields(:,:, counter), phi2D_fields(:,:, counter), grid_dx, grid_dy, grid_lat,  &
                                         vector2DX_fields(:, :, counter), vector2DY_fields(:, :, counter), &
                                         vector2DX_phi_fields(:, :, counter), vector2DX_psi_fields(:, :, counter), &
@@ -455,7 +455,7 @@ module multiGridHelmHoltz
                                         psi3D_fields(:,:,z_counter, counter), &
                                         max_Iter, rel_Tol, abs_Tol, div_Tol)
 
-                    if (taskid == 0 .and. .not. (config%discretization == 'finite_volume' .and. config%output_grid == 'C')) then
+                    if (taskid == 0 .and. collocated_a()) then
                         call getPolTorVelFD(psi3D_fields(:,:,z_counter, counter), &
                                             phi3D_fields(:,:,z_counter, counter), grid_dx, grid_dy, grid_lat, &
                                             vector3DX_fields(:, :, z_counter, counter), vector3DY_fields(:, :, z_counter, counter), &

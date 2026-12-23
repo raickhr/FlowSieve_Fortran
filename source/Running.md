@@ -23,7 +23,7 @@ dependencies once without changing the parent shell's MPI paths:
 
 If needed, create the environment after initializing Conda, for example
 `conda create -n mpiNetCDF -c conda-forge python numpy netcdf4 matplotlib cmocean libnetcdf`.
-ERA5 and ROMS need the `ncdump` executable as well as the Python NetCDF package.
+All three production cases need the `ncdump` executable as well as the Python NetCDF package.
 
 The production launchers activate Conda for preparation, deactivate
 **twice** by default (the test environment and its base layer), run MPI,
@@ -42,24 +42,47 @@ Check that `MPIEXEC_PATH` points to Intel MPI, not Conda. Kumo has 18
 physical cores and 36 hardware threads. On a cluster, choose the rank count
 to fit the allocation.
 
-## Analytical test: generated C-grid winds
+## Analytical test: generated full-sphere winds
 
 ```bash
 MPI_NPROCS=2 make analytical-full-sphere-test
+# Equivalent direct launch, or select one mode with --a-to-a, --a-to-c or --c-to-c.
+case_dir=tests/analytical_vel_Helmholtz_decomp_test/production
+MPI_NPROCS=2 "$case_dir/run_test.sh" --all
 ```
 
-The launcher in `tests/analytical_vel_Helmholtz_decomp_test/production/`:
+The Make target runs all three modes by default. The script without flags
+defaults to A → A, like ERA5 and ROMS. For compatibility, setting
+`GRID_TYPE=A` or `GRID_TYPE=C` selects just the corresponding native run
+when no explicit flag is given. Each mode has its own `INPUT/`, `OUTPUT/`,
+`plots/`, namelist and MPI log, as in the [external cases](#era5-and-roms-run-and-compare-the-three-grids).
+The generator writes `INPUT/analytical_test.nc` in each mode directory.
+No external data or prior run is needed.
 
-1. Generates `input/input.nc` using a spherical harmonic (defaults:
-   `NX=256`, `NY=128`, order `M=3`, degree `N=5`, `GRID_TYPE=C`).
-2. Runs the existing executable with the **existing** `flowsieve.in` in
-   that directory. It uses native C-grid CG + GMG with `rel_tol=1d-12`.
-3. Saves MPI output to `flowsieve_mpi.out` and the decomposition to
-   `output/input_phi_psi_time001.nc`.
-4. Saves metrics to `output/diagnostics.txt` and writes
-   `plots/production_velocity_reconstruction.png` and
-   `plots/production_decomposed_diagnostics.png`. The Python relative error
-   limit (`1e-6`) is separate from the PETSc tolerance.
+The defaults are `NX=256`, `NY=128`, spherical harmonic order `M=3`, degree
+`N=5` and peak component speed 2 m/s. The potentials have cosine and sine
+longitude phases. These tests use discrete derivatives of known potentials,
+not a pointwise continuum solution.
+
+- **A → A:** collocated centered differences, with the solver's reflected
+  end conditions on the first and last fitted latitude rows.
+- **A → C:** the same A-grid fixture, interpolated by the solver. For order
+  two, the checker independently verifies the face averages, including the
+  periodic seam. It measures reconstruction against the saved face targets.
+- **C → C:** generate the harmonic directly on staggered faces, independently
+  of A → C. Check that the solver did not change the input velocities.
+
+Both native runs also compare each component with the manufactured
+`exact_*` fields. Interpolating the A-grid components individually need not
+preserve their C-grid divergence or curl, so that comparison is not made for
+A → C. The solver uses CG + GMG with `rel_tol=1d-12`; the separate Python
+regression limit is `1e-6` for relative reconstruction and for the maximum
+native component error divided by peak input speed.
+
+Use the **unprefixed** area-weighted metrics in `OUTPUT/diagnostics.txt`
+to compare with ERA5 and ROMS. The additional `production_*` keys retain the
+original unweighted regression. Each mode writes `plots/velocity_reconstruction.png`
+and `plots/decomposed_field_diagnostics.png` using the common map layouts.
 
 For the larger case on Kumo:
 
@@ -67,13 +90,9 @@ For the larger case on Kumo:
 MPI_NPROCS=18 NX=1024 NY=512 make analytical-full-sphere-test
 ```
 
-Changing `GRID_TYPE` changes the generator, not the namelist. The supplied
-analytical production case is configured for C-grid input. Use ERA5 below
-for the tested A-grid path.
-
 ### Native A-grid regression without ERA5 data
 
-The small manufactured fixture includes an alternating longitude mode.
+The small manufactured fixture uses centered derivatives of smooth potentials.
 It checks the four velocity components separately against a known discrete
 split, rather than testing only their sum. It is not a continuum accuracy
 test. From the project root with the Intel environment loaded:
@@ -91,7 +110,7 @@ TEST_DIR="$case_dir" MPI_NPROCS=2 "$era/run_test.sh"
 (
   source ~/runConda.sh
   conda activate mpiNetCDF
-  python tests/test_native_a.py verify "$case_dir/OUTPUT/ERA5_test_phi_psi_time001.nc"
+  python tests/test_native_a.py verify "$case_dir/a_to_a/OUTPUT/ERA5_test_phi_psi_time001.nc"
 )
 ```
 
@@ -108,6 +127,72 @@ Python interpreter and compiler/library stack in the launching shell. Set
 `FC=mpiifx`, `NF_CONFIG`, `PETSC_PREFIX` and `NETCDF_PREFIX` to override its
 `mpifort` and Homebrew defaults. Running multiple copies of this test does
 not distribute its matrix.
+
+## ERA5 and ROMS: run and compare the three grids
+
+The two datasets stay in separate case directories. After placing each
+NetCDF file in its own `INPUT/` (see below), use the same command-line
+options for either case:
+
+```bash
+era=tests/ERA5_U10_helmholtz_decomp_test
+roms=tests/ROMS_Agrid_test
+"$era/run_test.sh" --all
+"$roms/run_test.sh" --all
+```
+
+| Option | Run directory | Velocity reference and diagnostic operator |
+| --- | --- | --- |
+| `--a-to-a` (default) | `a_to_a/` | Original centers; conservative symmetric FD. |
+| `--a-to-c` | `a_to_c/` | Saved interpolated faces; conservative flux and circulation. |
+| `--c-to-c` | `c_to_c/` | Saved faces read directly as C input; same C operators, no interpolation. |
+| `--all` | All three, in order | Run each solve and its checks independently. |
+
+Each launcher uses its case's `flowsieve.in` as a template. It sets the
+grid pair from the option, leaving the solver and fill settings unchanged.
+The run directories are generated locally and can be regenerated:
+
+```text
+<case>/
+  INPUT/<dataset>_test.nc
+  flowsieve.in
+  run_test.sh
+  a_to_a/                    # same layout in a_to_c/ and c_to_c/
+    INPUT/<dataset>_test.nc
+    flowsieve.in
+    <dataset>_test.ncdump.txt
+    flowsieve_mpi.out
+    OUTPUT/
+      <dataset>_test_phi_psi_time001.nc
+      <dataset>_output.ncdump.txt
+      diagnostics.txt
+    plots/
+      [pair_]velocity_reconstruction.png
+      [pair_]decomposed_field_diagnostics.png
+```
+
+The A-input runs link to their own case's original file. A → C adds
+`_c` before `_time001.nc` and saves the interpolated `input_*` fields
+alongside the decomposition. Run it before `--c-to-c`: both supplied
+fixtures start on A grids, so the launcher extracts those first-record
+face fields, coordinates and mask into a C-grid input under `c_to_c/INPUT/`.
+It does **not** use the sum of the decomposed components. This tests C-grid
+readback, not a second independent observation. The diagnostic verifies
+that the C → C solver preserves the input face values.
+
+For ROMS, this equality applies to **wet faces**, not the filled land
+extension. A → C fills land at centers before averaging onto faces, then
+masks coastal faces on disk. C → C fills the missing faces directly. The
+two components can therefore differ even when their sums agree on wet
+faces. Compare each reconstruction to its input, not to the other split.
+
+Both cases report the same area-weighted metrics in `OUTPUT/diagnostics.txt`.
+Compare `velocity_difference_rms_m_s` (m/s), `reconstruction_relative_l2`
+(dimensionless), `divFree_divergence_rms` and `curlFree_curl_rms` (s⁻¹).
+ERA5 has one wind pair. ROMS prefixes metric keys and figure names with
+`barotropic` or `sigma`. Each pair gets a 2 × 3 velocity figure (input,
+reconstruction, error) and a 2 × 2 derivative figure (input divergence and
+curl alongside the corresponding residuals). See [Reading the figures](#reading-the-figures).
 
 ## ERA5 test: global 10 m winds
 
@@ -131,25 +216,16 @@ set -o pipefail
 MPI_NPROCS=18 "$era/run_test.sh"
 ```
 
-The script refreshes `ERA5_test.ncdump.txt` with `ncdump -h`, runs FlowSieve
-from the case directory and plots the first record. The [namelist](Configuration.md)
-selects unregularized CG with geometric multigrid (`solver_type='mg'`),
-`rel_tol=1d-12` and `discretization='native_a'`. To repeat the earlier
-four-point transfer, set `discretization='interpolated_c'` and `velocity_interpolation_order=4`.
+The [namelist](Configuration.md) selects unregularized CG with geometric
+multigrid (`solver_type='mg'`) and `rel_tol=1d-12`. The default run writes
+`a_to_a/OUTPUT/ERA5_test_phi_psi_time001.nc`. A → C writes
+`a_to_c/OUTPUT/ERA5_test_phi_psi_c_time001.nc` with `input_u10` and
+`input_v10` and both components on the same faces.
 
-| File in the case directory | Contents |
-| --- | --- |
-| `flowsieve_mpi.out`, `OUTPUT/diagnostics.txt` | MPI log and first-record numerical checks. |
-| `OUTPUT/ERA5_test_phi_psi_time001.nc` | Potentials `phi_u10_v10`, `psi_u10_v10` and components `curlFree_u10`, `curlFree_v10`, `divFree_u10`, `divFree_v10`. |
-| `plots/velocity_reconstruction.png` | Original, reconstructed and difference maps for each wind component. |
-| `plots/decomposed_field_diagnostics.png` | Input divergence and curl, divergence of the divergence-free part and curl of the curl-free part. |
-
-Native A files carry the global NetCDF attribute `discretization=native_a`.
-The plotting scripts also report `native_*` RMS and maxima for the matched
-operators, excluding stencils that touch dry points or outer bands
-(three rows at each pole, two cells on regional edges). ERA5 saves these
-maps as `plots/native_diagnostics.png`. The original finite-volume
-diagnostics are unchanged and remain the comparison across methods.
+The diagnostic reads the output grid from the file. For A → A it uses
+conservative centered differences and omits stencils touching either pole.
+For both C outputs it measures velocity errors relative to the saved face targets
+and uses flux divergence and circulation curl directly on those faces.
 
 Recompute metrics without rerunning MPI or replacing the plots:
 
@@ -159,19 +235,19 @@ era=tests/ERA5_U10_helmholtz_decomp_test
   source ~/runConda.sh
   conda activate mpiNetCDF
   python "$era/plot_era5_helmholtz.py" \
-    --input "$era/INPUT/ERA5_test.nc" \
-    --output "$era/OUTPUT/ERA5_test_phi_psi_time001.nc"
+    --input "$era/a_to_a/INPUT/ERA5_test.nc" \
+    --output "$era/a_to_a/OUTPUT/ERA5_test_phi_psi_time001.nc"
 )
 ```
 
-Add `--plot-dir "$era/plots"` to redraw the plots.
+Add `--plot-dir "$era/a_to_a/plots"` to redraw the plots.
 
 ### Compare settings without replacing a run
 
 The scripts reuse output names. For a separate ERA5 case, copy the
-namelist and share the original input. For example, set `discretization='interpolated_c'`
-in the copy and vary `velocity_interpolation_order` between 2, 4, 6 and 8.
-Neither interpolation setting affects the native A-grid MG solve.
+namelist and share the original input. For example, use `--a-to-c`
+and vary `velocity_interpolation_order` between 2, 4, 6 and 8.
+Velocity interpolation is bypassed in A → A and C → C.
 
 ```bash
 era="$PWD/tests/ERA5_U10_helmholtz_decomp_test"
@@ -180,7 +256,7 @@ cp "$era/flowsieve.in" "$case_dir/"
 ln -s "$era/INPUT" "$case_dir/INPUT"
 # Edit "$case_dir/flowsieve.in" here.
 set -o pipefail
-TEST_DIR="$case_dir" MPI_NPROCS=18 "$era/run_test.sh"
+TEST_DIR="$case_dir" MPI_NPROCS=18 "$era/run_test.sh" --a-to-c
 ```
 
 ## ROMS test: regional ocean currents
@@ -207,51 +283,33 @@ fill. The native option changes the exterior boundary conditions too.
 The [regional boundary convention](About-this-code.md)
 differs from ERA5. This is not a test of rotated or general curvilinear grids.
 
-The launcher saves `ROMS_test.ncdump.txt`, `flowsieve_mpi.out`,
-`OUTPUT/ROMS_test_phi_psi_time001.nc`, its header, `OUTPUT/diagnostics.txt`
-and three figures per pair in `plots/` (reconstruction, independent
-finite-volume derivatives, and native A-grid identities). The checks compare time, depth, coordinates
-and masks to the input. RMS errors are area-weighted over wet cells.
+The default output is `a_to_a/OUTPUT/ROMS_test_phi_psi_time001.nc`.
+The checks compare time, depth, coordinates and masks to the input. RMS errors are area-weighted over wet cells.
 Divergence and curl use only fully wet stencils without wrapping longitude.
 Land is missing in the output potentials and velocities. To filter the
 original extended potentials, run decomposition and filtering together:
 a separate reload has only the saved wet potentials and zeros on land.
 
-### Regional finite-volume comparison
+### ROMS A → C with interpolated velocities
 
-Run `./tests/ROMS_Agrid_test/run_test.sh --finite-volume` to use the same
-fixture and solver settings in a separate `tests/ROMS_Agrid_test/finite_volume/`
-directory. This selects `discretization='finite_volume'` and leaves the
-native run untouched. It uses the regional C-face boundary convention.
-
-For each face, let d be the normal center spacing and L the face length.
-The gradient uses potential differences divided by d; the rotated gradient
-uses corner differences divided by L. Multiplying both sides of each velocity
-row by √(d L) makes the normal equations sum outward fluxes (L times
-velocity) at centers and circulations (d times velocity) around dual cells.
-North-face lengths use the cosine of the midpoint latitude.
-
-The comparison requests both output grids. For a production run, set these
-entries in the `&solver` namelist:
-
-```fortran
-discretization = 'finite_volume'
-output_grid = 'both'  ! 'A' for centers only (default for A input), 'C' for faces only
+```bash
+./tests/ROMS_Agrid_test/run_test.sh --a-to-c
 ```
 
-The usual `*_phi_psi_time001.nc` holds RHO velocities. The additional
-`*_phi_psi_c_time001.nc` holds φ at RHO points, ψ at corners, and
-`input_`, `curlFree_` and `divFree_` velocities on the U and V faces.
-The rectilinear axes `lon_u` and `lat_v` are midpoints of the original
-longitude and latitude axes. A face needs two wet neighbors; a corner
-needs four. In-run filtering still uses the in-memory potentials and
-produces centered fields. Use A or both to retain a file for later reload.
+This runs the same fixture in `tests/ROMS_Agrid_test/a_to_c/`. The launcher
+sets `output_grid='C'` in a copy of the namelist and keeps the A → A run.
+In `a_to_c/OUTPUT/ROMS_test_phi_psi_c_time001.nc`, the fields
+`input_ubar_eastward`, `input_vbar_northward`, `input_u_eastward` and
+`input_v_northward` are the interpolated inputs **before decomposition**.
+Each `curlFree_` and `divFree_` pair sums to its corresponding face target
+up to the fit error. The script checks second-order interpolation against
+neighbor averages, then evaluates the conservative operators on saved faces.
 
-The `face_` diagnostics read the C file directly. They compare reconstruction
-with the stored face inputs and, for order 2, check those inputs against
-two-point averages of the original currents. Other diagnostics use the saved
-RHO velocities. Averaging to faces and back smooths the original currents;
-neither exact reconstruction nor the face identities are guaranteed at RHO points.
+For either C output, U uses `lon_u` and center latitudes; V uses center
+longitudes and `lat_v`. The potential φ stays at centers and ψ lives at
+corners (`lon_u`, `lat_v`). C → C copies the original input faces without
+interpolating. See [Helmholtz operators](About-this-code.md#helmholtz-solvers-and-differentiation-operators)
+for boundary conditions, masks and the equations.
 
 ## Run the executable directly
 
@@ -273,7 +331,8 @@ The executable does not need Conda. If you activated `mpiNetCDF` and its base
 layer manually, run `conda deactivate` twice first and check `command -v mpirun`.
 A direct launch uses `-n`, not `MPI_NPROCS`.
 
-Each input `name.nc` produces `name_phi_psi_time001.nc` when
+Each input `name.nc` produces `name_phi_psi_time001.nc` (A → A or C → C)
+or `name_phi_psi_c_time001.nc` (A → C) when
 `do_helmholtz=.true.` and `name_filt_time001.nc` when `do_filtering=.true.`.
 Later records use `002`, `003` and so on. With `do_helmholtz=.false.` the
 driver **reads** matching decomposition files from `OutputPath`.
@@ -289,7 +348,7 @@ driver **reads** matching decomposition files from `OutputPath`.
 | `CONDA_INIT_SCRIPT`, `CONDA_ENV` | Initialization script (default `$HOME/runConda.sh` if present) and environment (default `mpiNetCDF`). |
 | `CONDA_DEACTIVATE_COUNT` | Layers to exit before MPI. Default `2`; use `1` for a single active layer. |
 | `PYTHON` | Python command, default `python` in the activated environment. |
-| `MPI_OUTPUT` | Analytical production log path only. All production launchers save `flowsieve_mpi.out` by default. |
+| `MPI_OUTPUT` | Optional additional analytical log file. Each run saves its own `flowsieve_mpi.out`. |
 | `PETSC_OPTIONS` | Additional PETSc options. Production launchers request a convergence reason and fail on nonconvergence. |
 
 ## Interpret the diagnostics
@@ -306,8 +365,8 @@ driver **reads** matching decomposition files from `OutputPath`.
   For normal equations `Hx = g`, this is `‖Hx − g‖₂ / ‖g‖₂`. It can differ
   from the iterative estimate used by PETSc. Compare the reconstruction
   and derivative errors below when evaluating different solver types.
-- For ERA5, sum the two reconstructed parts and subtract the input. Wind
-  RMS is area-weighted and excludes pole rows. The combined RMS is the
+- For both cases, sum the two reconstructed parts and subtract the input on
+  the solve grid. Area-weighted RMS excludes pole rows and masked values. The combined RMS is the
   quadratic mean of the two component RMS values (m/s). Check absolute
   maxima for localized errors.
 
@@ -319,17 +378,13 @@ clip the values used in RMS or absolute maxima. Gray indicates missing or
 excluded samples. Original and reconstructed velocities share a scale;
 velocity errors use ±10 times their own RMS.
 
-- The independent A-grid finite-volume maps use **±1 × 10⁻⁶ s⁻¹** for
-  divergence of the rotational part and curl of the potential part. Keep
-  these diagnostics for comparisons across discretizations.
-- The native A-grid check uses the derivatives from the discrete equations
-  on complete interior stencils. These residuals and the analytical C-grid
-  residuals use ±10 RMS so roundoff is visible. Small native residuals
-  confirm discrete consistency, not the uniqueness of the physical split.
-- ERA5 and ROMS use area-weighted RMS. For compatibility, the ERA5
-  derivative keys ending in `_l2` also denote area RMS. Analytical tests
-  report ordinary sample RMS, maxima and unnormalized derivative L2 norms
-  separately. Compare the same grid, operator, mask and norm.
+- Each residual map uses ±10 times its own RMS. Small residuals confirm
+  consistency of the matched operators, not uniqueness of the physical split.
+  A → A uses centered metric products; both C outputs use face integrals.
+- All production cases use area-weighted RMS. For compatibility, the
+  shared derivative keys ending in `_l2` also denote area RMS. Standalone
+  and analytical `production_*` metrics use ordinary sample RMS, maxima
+  and unnormalized derivative L2 norms. Compare the same grid, operator, mask and norm.
 - A tight solver tolerance improves the velocity fit, not necessarily the
   independent divergence and curl. PETSc's iterative stopping estimate can
   fall below the tolerance even if the explicitly recomputed residual does not.

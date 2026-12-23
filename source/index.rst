@@ -7,10 +7,9 @@ and velocity potentials on a sphere.
 
 The production executable uses MPI and PETSc. The default solver is
 conjugate gradient with geometric multigrid (CG + GMG). The production
-examples fit velocities on their original grids without regularization.
-ERA5 and ROMS use native A-grid derivatives; the analytical example
-generates staggered C-grid winds. All three request a relative solver
-tolerance of 1e-12. The independent standalone reference uses CG/GAMG.
+examples support conservative centered A → A and conservative staggered
+A → C and C → C solves. The analytical Make target exercises all three
+without regularization at a relative solver tolerance of 1e-12. The independent standalone reference uses CG/GAMG.
 
 Quick start on Kumo (WHOI)
 --------------------------

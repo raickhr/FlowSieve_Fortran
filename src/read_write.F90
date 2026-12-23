@@ -195,15 +195,27 @@ module read_write
             end do
         end do
 
-        if (config%domain_type == 'regional' .and. config%grid_type /= 'C') then
+        if (config%domain_type == 'regional') then
             ! Metrics here describe a regular lon/lat patch, not a rotated grid.
             if (dlon <= 0 .or. dlat <= 0 .or. maxval(abs(lat)) >= acos(0.0_real_kind) .or. &
                 maxval(abs(lon(2:,:)-lon(:nxu-1,:)-dlon)) > 0.001_real_kind*dlon .or. &
                 maxval(abs(lat(:,2:)-lat(:,:nyu-1)-dlat)) > 0.001_real_kind*dlat .or. &
                 maxval(abs(lon(:,2:)-lon(:,:nyu-1))) > 0.001_real_kind*dlon .or. &
                 maxval(abs(lat(2:,:)-lat(:nxu-1,:))) > 0.001_real_kind*dlat) &
-                error stop 'regional A-grid solver requires regular longitude and latitude axes'
-            call read_regional_mask(file_id)
+                error stop 'regional solver requires regular longitude and latitude axes'
+            if (config%grid_type=='A') then
+                call read_regional_mask(file_id)
+            else
+                block
+                    integer :: id
+                    ncerr=nf90_inq_varid(file_id,'wet_mask',id)
+                    if (ncerr==nf90_noerr) then
+                        ncerr=nf90_get_var(file_id,id,grid_mask)
+                        if (ncerr/=nf90_noerr) call handle_err(ncerr,'reading C-grid center mask')
+                        if (latitude_reversed) call reverse_y(grid_mask)
+                    endif
+                end block
+            endif
         endif
 
         ! closing the grid file
@@ -373,14 +385,12 @@ module read_write
 
         do field_count=1, num_vector2D_fields
             if (trim(adjustl(config%grid_type)) == 'C') then
-                call getVar2D_C_WithAttrs_real(file_id, trim(adjustl(vector2DX_fields_info(field_count)%varname)), 'u', &
+                call read_c_component(file_id, trim(adjustl(vector2DX_fields_info(field_count)%varname)), 'u', &
                         time_index, vector2DX_fields(:,:, field_count), &
-                        vector2DX_fields_info(field_count)%units, vector2DX_fields_info(field_count)%long_name, &
-                        'getVar2D_C_real vector2dx')
-                call getVar2D_C_WithAttrs_real(file_id, trim(adjustl(vector2DY_fields_info(field_count)%varname)), 'v', &
+                        vector2DX_fields_info(field_count)%units, vector2DX_fields_info(field_count)%long_name)
+                call read_c_component(file_id, trim(adjustl(vector2DY_fields_info(field_count)%varname)), 'v', &
                         time_index, vector2DY_fields(:,:, field_count), &
-                        vector2DY_fields_info(field_count)%units, vector2DY_fields_info(field_count)%long_name, &
-                        'getVar2D_C_real vector2dy')
+                        vector2DY_fields_info(field_count)%units, vector2DY_fields_info(field_count)%long_name)
             else
             call getVar2D_WithAttrs_real(file_id, trim(adjustl(vector2DX_fields_info(field_count)%varname)), &
                         &       time_index, &
@@ -414,6 +424,14 @@ module read_write
         do field_count=1, num_vector3D_fields
             do z_count =1, num_zlevels
                 z_index = arr_z_index(z_count)
+                if (config%grid_type=='C') then
+                    associate(x=>vector3DX_fields_info(field_count),y=>vector3DY_fields_info(field_count))
+                        call read_c_component(file_id,trim(x%varname),'u',time_index, &
+                            vector3DX_fields(:,:,z_count,field_count),x%units,x%long_name,z_index)
+                        call read_c_component(file_id,trim(y%varname),'v',time_index, &
+                            vector3DY_fields(:,:,z_count,field_count),y%units,y%long_name,z_index)
+                    end associate
+                else
                 call getVar3DatZlevel_real(file_id, trim(adjustl(vector3DX_fields_info(field_count)%varname)), &
                                     &       z_index, time_index, &
                                     &       vector3DX_fields(:,:,z_count, field_count), &
@@ -428,6 +446,7 @@ module read_write
                                     &       vector3DY_fields_info(field_count)%long_name, &
                                     &       "getVar3DatZlevel_real vector3dy" )               
 
+                endif
                 call check_regional_mask(file_id, vector3DX_fields_info(field_count)%varname, &
                                          vector3DX_fields(:,:,z_count,field_count))
                 call check_regional_mask(file_id, vector3DY_fields_info(field_count)%varname, &
@@ -466,8 +485,9 @@ module read_write
     end subroutine
 
     subroutine reverse_input_fields_latitude()
-        ! Reverse all loaded fields to match the internally ascending grid.
-        integer :: field_count, z_count
+        ! Reverse physical rows only, excluding V padding.
+        integer :: field_count, z_count,nv
+        nv=merge(nyu-1,nyu,config%grid_type=='C')
         do field_count = 1, num_scalar2D_fields
             call reverse_y(scalar2D_fields(:,:,field_count))
         end do
@@ -478,12 +498,12 @@ module read_write
         end do
         do field_count = 1, num_vector2D_fields
             call reverse_y(vector2DX_fields(:,:,field_count))
-            call reverse_y(vector2DY_fields(:,:,field_count))
+            call reverse_y(vector2DY_fields(:,:nv,field_count))
         end do
         do field_count = 1, num_vector3D_fields
             do z_count = 1, nzu
                 call reverse_y(vector3DX_fields(:,:,z_count,field_count))
-                call reverse_y(vector3DY_fields(:,:,z_count,field_count))
+                call reverse_y(vector3DY_fields(:,:nv,z_count,field_count))
                 call reverse_y(vector3DZ_fields(:,:,z_count,field_count))
             end do
         end do
@@ -883,12 +903,12 @@ module read_write
     end subroutine
 
     subroutine write_fv_cgrid(filename)
-        ! Regional rectilinear grid. Keep the internal south-to-north layout
+        ! Staggered rectilinear grid. Keep the internal south-to-north layout
         ! until each slice is packed: corners and V have one fewer latitude.
-        use operators, only: getPolTorVelFD
-        use interpolation, only: midpoints
+        use operators, only: getPolTorVelFD, input_faces
         character(*), intent(in) :: filename
-        integer :: nc, tdim, zdim, tid, zid, maskid, k, level, order
+        logical :: periodic
+        integer :: nu, nc, tdim, zdim, tid, zid, maskid, k, level, order
         integer :: xd(2), yd(2), xid(2), yid(2), ids(8,num_vector2D_fields+num_vector3D_fields)
         integer :: first, last, stride
         real(real_kind) :: factor
@@ -897,20 +917,23 @@ module read_write
         integer, allocatable :: mask(:,:)
         character(len=varname_len) :: xn(2), yn(2)
 
+        periodic=config%domain_type=='global'
+        nu=merge(nxu,nxu-1,periodic)
         order = config%velocity_interpolation_order
         xn(1) = config%longitude_name
         yn(1) = config%latitude_name
         xn(2) = 'lon_u'
         yn(2) = 'lat_v'
         call check(nf90_create(filename, nf90_clobber, nc))
-        call check(nf90_put_att(nc,nf90_global,'discretization','finite_volume'))
+        call check(nf90_put_att(nc,nf90_global,'discretization',trim(config%discretization)))
         call check(nf90_put_att(nc,nf90_global,'output_grid','C'))
-        call check(nf90_put_att(nc,nf90_global,'velocity_interpolation_order',order))
+        call check(nf90_put_att(nc,nf90_global,'input_grid',trim(config%grid_type)))
+        if (config%grid_type=='A') call check(nf90_put_att(nc,nf90_global,'velocity_interpolation_order',order))
         call axis(timevar_name,1,timevar_units,tdim,tid)
         call check(nf90_put_att(nc,tid,'calendar',trim(timevar_calendar)))
         if (num_vector3D_fields > 0) call axis(vertdim_name,nzu,'',zdim,zid)
         do k=1,2
-            call axis(xn(k),nxu+1-k,config%longitude_units_attr,xd(k),xid(k))
+            call axis(xn(k),merge(nxu,nu,k==1),config%longitude_units_attr,xd(k),xid(k))
             call axis(yn(k),nyu+1-k,config%latitude_units_attr,yd(k),yid(k))
         end do
         call check(nf90_def_var(nc,'wet_mask',nf90_int,[xd(1),yd(1)],maskid))
@@ -931,16 +954,22 @@ module read_write
         y = grid_lat(1,first:last:stride)*factor
         call check(nf90_put_var(nc,xid(1),x))
         call check(nf90_put_var(nc,yid(1),y))
-        call check(nf90_put_var(nc,xid(2),0.5_real_kind*(x(:nxu-1)+x(2:))))
+        if (periodic) then
+            call check(nf90_put_var(nc,xid(2),x+acos(-1.0_real_kind)*factor/nxu))
+        else
+            call check(nf90_put_var(nc,xid(2),0.5_real_kind*(x(:nxu-1)+x(2:))))
+        endif
         call check(nf90_put_var(nc,yid(2),0.5_real_kind*(y(:nyu-1)+y(2:))))
         wet = grid_mask > 0
-        wet_u = wet(:nxu-1,:) .and. wet(2:,:)
+        allocate(wet_u(nu,nyu))
+        wet_u(:nxu-1,:) = wet(:nxu-1,:) .and. wet(2:,:)
+        if (periodic) wet_u(nxu,:)=wet(nxu,:).and.wet(1,:)
         wet_v = wet(:,:nyu-1) .and. wet(:,2:)
         wet_psi = wet_u(:,:nyu-1) .and. wet_u(:,2:)
         allocate(mask(nxu,nyu))
         mask = merge(1,0,wet(:,first:last:stride))
         call check(nf90_put_var(nc,maskid,mask))
-        allocate(cu(nxu-1,nyu),du(nxu-1,nyu),cv(nxu,nyu-1),dv(nxu,nyu-1),work(nxu,nyu))
+        allocate(cu(nu,nyu),du(nu,nyu),cv(nxu,nyu-1),dv(nxu,nyu-1),work(nxu,nyu))
         do k=1,num_vector2D_fields
             call write_pair(ids(:,k),phi2D_fields(:,:,k),psi2D_fields(:,:,k), &
                             vector2DX_fields(:,:,k),vector2DY_fields(:,:,k),[1])
@@ -989,27 +1018,21 @@ module read_write
             integer, intent(in) :: dims(:)
             call check(nf90_def_var(nc,name,nf90_double,dims,id))
             call check(nf90_put_att(nc,id,'units',trim(units)))
+            call check(nf90_put_att(nc,id,'long_name',name))
             call check(nf90_put_att(nc,id,'_FillValue',nf90_fill_double))
         end subroutine
 
         subroutine write_pair(var,phi,psi,u,v,record)
             integer, intent(in) :: var(8),record(:)
             real(real_kind), intent(in) :: phi(:,:),psi(:,:),u(:,:),v(:,:)
-            integer :: i,j
-            call getPolTorVelFD(psi,phi,grid_dx,grid_dy,grid_lat,u,v,cu,du,cv,dv,grid_active,return_faces=.true.)
+            call getPolTorVelFD(psi,phi,grid_dx,grid_dy,grid_lat,u,v,cu,du,cv,dv,grid_active)
             call put(var(1),phi,wet,record)
-            call put(var(2),psi(:nxu-1,:nyu-1),wet_psi,record)
+            call put(var(2),psi(:nu,:nyu-1),wet_psi,record)
             call put(var(3),cu,wet_u,record)
             call put(var(4),cv,wet_v,record)
             call put(var(5),du,wet_u,record)
             call put(var(6),dv,wet_v,record)
-            ! Same input transfer as the RHS, including filled neighbors.
-            do j=1,nyu
-                cu(:,j) = midpoints(u(:,j),grid_active(:,j),order,.false.)
-            end do
-            do i=1,nxu
-                cv(i,:) = midpoints(v(i,:),grid_active(i,:),order,.false.)
-            end do
+            call input_faces(u,v,grid_active,cu,cv)
             call put(var(7),cu,wet_u,record)
             call put(var(8),cv,wet_v,record)
         end subroutine
@@ -1034,7 +1057,6 @@ module read_write
         character(len=*) , intent(in) :: fullfilename, x_dimname, y_dimname, z_dimname, time_dimname
         integer :: file_id, xdim_id, ydim_id, zdim_id, timedim_id, coords_2d(3), coords_3d(4), ncerr , &
                    timevar_id, latvar_id, lonvar_id, zvar_id, field_count, numvars, var_index, counter
-        integer :: xu_dim_id, yu_dim_id, xv_dim_id, yv_dim_id, xpsi_dim_id, ypsi_dim_id
         integer :: coords_phi(3), coords_psi(3), coords_u(3), coords_v(3)
         integer :: first_y, last_y, stride_y
         real(real_kind) :: coordinate_scale
@@ -1071,22 +1093,6 @@ module read_write
     
         call defineDimension(file_id, nxu, xdim_id, x_dimname, 'error in defining xdim')
         call defineDimension(file_id, nyu, ydim_id, y_dimname, 'error in defining ydim')
-        if (trim(adjustl(config%grid_type)) == 'C') then
-            if (trim(adjustl(config%domain_type)) == 'global') then
-                call defineDimension(file_id, nxu, xu_dim_id, trim(adjustl(x_dimname))//'_u', 'error in defining x_u dim')
-            else
-                call defineDimension(file_id, nxu-1, xu_dim_id, trim(adjustl(x_dimname))//'_u', 'error in defining x_u dim')
-            endif
-            call defineDimension(file_id, nyu, yu_dim_id, trim(adjustl(y_dimname))//'_u', 'error in defining y_u dim')
-            call defineDimension(file_id, nxu, xv_dim_id, trim(adjustl(x_dimname))//'_v', 'error in defining x_v dim')
-            call defineDimension(file_id, nyu-1, yv_dim_id, trim(adjustl(y_dimname))//'_v', 'error in defining y_v dim')
-            if (trim(adjustl(config%domain_type)) == 'global') then
-                call defineDimension(file_id, nxu, xpsi_dim_id, trim(adjustl(x_dimname))//'_psi', 'error in defining x_psi dim')
-            else
-                call defineDimension(file_id, nxu-1, xpsi_dim_id, trim(adjustl(x_dimname))//'_psi', 'error in defining x_psi dim')
-            endif
-            call defineDimension(file_id, nyu-1, ypsi_dim_id, trim(adjustl(y_dimname))//'_psi', 'error in defining y_psi dim')
-        endif
         call defineDimension(file_id, nzu, zdim_id, z_dimname, 'error in defining zdim')
         
         ncerr = nf90_def_dim(file_id, trim(adjustl(time_dimname)), 1, timedim_id) !NF90_UNLIMITED
@@ -1154,12 +1160,6 @@ module read_write
         coords_psi = coords_phi
         coords_u = coords_phi
         coords_v = coords_phi
-        if (trim(adjustl(config%grid_type)) == 'C') then
-            coords_u = (/xu_dim_id, yu_dim_id, timedim_id/)
-            coords_v = (/xv_dim_id, yv_dim_id, timedim_id/)
-        endif
-
-
         var_index = 1
         do field_count=1, num_vector2D_fields
 
@@ -1280,12 +1280,10 @@ module read_write
 
         ncerr = nf90_put_att(file_id, nf90_global, 'discretization', trim(config%discretization))
         if (ncerr /= nf90_noerr) call handle_err(ncerr, 'writing Helmholtz discretization')
-        if (config%discretization == 'finite_volume') then
-            ncerr = nf90_put_att(file_id, nf90_global, 'output_grid', 'A')
-            if (ncerr /= nf90_noerr) call handle_err(ncerr, 'writing FV output grid')
-            ncerr = nf90_put_att(file_id, nf90_global, 'velocity_interpolation_order', config%velocity_interpolation_order)
-            if (ncerr /= nf90_noerr) call handle_err(ncerr, 'writing FV interpolation order')
-        endif
+        ncerr = nf90_put_att(file_id,nf90_global,'input_grid','A')
+        if (ncerr /= nf90_noerr) call handle_err(ncerr,'writing input grid')
+        ncerr = nf90_put_att(file_id,nf90_global,'output_grid','A')
+        if (ncerr /= nf90_noerr) call handle_err(ncerr,'writing output grid')
         call finish_output_definition(file_id, xdim_id, ydim_id, varids, latitude_reversed, dry)
 
         ! Put time, lengthscale and z co-ordinates value
@@ -1346,58 +1344,30 @@ module read_write
 
             dummy2d(:, :, 1) = vector2DX_phi_fields(:, :, field_count)
             if (allocated(dry)) call mask_output(dummy2d(:,:,:), dry)
-            if (trim(adjustl(config%grid_type)) == 'C') then
-                if (trim(adjustl(config%domain_type)) == 'global') then
-                    ncerr = nf90_put_var(file_id, varids(var_index), dummy2d, start=(/1,1,1/), count=(/nxu,nyu,1/))
-                else
-                    dummy2d(nxU, :, 1) = 0.0_real_kind
-                    ncerr = nf90_put_var(file_id, varids(var_index), dummy2d(1:nxu-1,:,:), start=(/1,1,1/), count=(/nxu-1,nyu,1/))
-                endif
-            else
             ncerr = nf90_put_var(file_id, varids(var_index), dummy2d,       &
                     start = (/1, 1, 1/), &
                     count = (/nxu, nyu, 1 /))
-            endif
             var_index = var_index + 1
 
             dummy2d(:, :, 1) = vector2DY_phi_fields(:, :, field_count)
             if (allocated(dry)) call mask_output(dummy2d(:,:,:), dry)
-            if (trim(adjustl(config%grid_type)) == 'C') then
-                dummy2d(:, nyu, 1) = 0.0_real_kind
-                ncerr = nf90_put_var(file_id, varids(var_index), dummy2d(:,1:nyu-1,:), start=(/1,1,1/), count=(/nxu,nyu-1,1/))
-            else
             ncerr = nf90_put_var(file_id, varids(var_index), dummy2d,       &
                     start = (/1, 1, 1/), &
                     count = (/nxu, nyu, 1 /))
-            endif
             var_index = var_index + 1
 
             dummy2d(:, :, 1) = vector2DX_psi_fields(:, :, field_count)
             if (allocated(dry)) call mask_output(dummy2d(:,:,:), dry)
-            if (trim(adjustl(config%grid_type)) == 'C') then
-                if (trim(adjustl(config%domain_type)) == 'global') then
-                    ncerr = nf90_put_var(file_id, varids(var_index), dummy2d, start=(/1,1,1/), count=(/nxu,nyu,1/))
-                else
-                    dummy2d(nxU, :, 1) = 0.0_real_kind
-                    ncerr = nf90_put_var(file_id, varids(var_index), dummy2d(1:nxu-1,:,:), start=(/1,1,1/), count=(/nxu-1,nyu,1/))
-                endif
-            else
             ncerr = nf90_put_var(file_id, varids(var_index), dummy2d,       &
                     start = (/1, 1, 1/), &
                     count = (/nxu, nyu, 1 /))
-            endif
             var_index = var_index + 1
 
             dummy2d(:, :, 1) = vector2DY_psi_fields(:, :, field_count)
             if (allocated(dry)) call mask_output(dummy2d(:,:,:), dry)
-            if (trim(adjustl(config%grid_type)) == 'C') then
-                dummy2d(:, nyu, 1) = 0.0_real_kind
-                ncerr = nf90_put_var(file_id, varids(var_index), dummy2d(:,1:nyu-1,:), start=(/1,1,1/), count=(/nxu,nyu-1,1/))
-            else
             ncerr = nf90_put_var(file_id, varids(var_index), dummy2d,       &
                     start = (/1, 1, 1/), &
                     count = (/nxu, nyu, 1 /))
-            endif
             var_index = var_index + 1
         end do
 
@@ -1506,115 +1476,45 @@ module read_write
 
 
         
-        do field_count=1, num_vector2D_fields
-            call getVar2D_WithAttrs_real(file_id, trim(adjustl(phi2D_fields_info(field_count)%varname)), &
-                        &       1, &
-                        &       phi2D_fields(:,:, field_count), &
-                        &       phi2D_fields_info(field_count)%units, &
-                        &       phi2D_fields_info(field_count)%long_name, &
-                        &       "getVar2D_WithAttrs_real phi2D" )
-
-            call getVar2D_WithAttrs_real(file_id, trim(adjustl(psi2D_fields_info(field_count)%varname)), &
-                        &       1, &
-                        &       psi2D_fields(:,:, field_count), &
-                        &       psi2D_fields_info(field_count)%units, &
-                        &       psi2D_fields_info(field_count)%long_name, &
-                        &       "getVar2D_WithAttrs_real psi2D" )
-
-            call getVar2D_WithAttrs_real(file_id, trim(adjustl(vector2DX_phi_fields_info(field_count)%varname)), &
-                        &       1, &
-                        &       vector2DX_phi_fields(:,:, field_count), &
-                        &       vector2DX_phi_fields_info(field_count)%units, &
-                        &       vector2DX_phi_fields_info(field_count)%long_name, &
-                        &       "getVar2D_WithAttrs_real vector2DX_phi_fields" )
-
-            call getVar2D_WithAttrs_real(file_id, trim(adjustl(vector2DY_phi_fields_info(field_count)%varname)), &
-                        &       1, &
-                        &       vector2DY_phi_fields(:,:, field_count), &
-                        &       vector2DY_phi_fields_info(field_count)%units, &
-                        &       vector2DY_phi_fields_info(field_count)%long_name, &
-                        &       "getVar2D_WithAttrs_real vector2DY_phi_fields" )
-
-            call getVar2D_WithAttrs_real(file_id, trim(adjustl(vector2DX_psi_fields_info(field_count)%varname)), &
-                        &       1, &
-                        &       vector2DX_psi_fields(:,:, field_count), &
-                        &       vector2DX_psi_fields_info(field_count)%units, &
-                        &       vector2DX_psi_fields_info(field_count)%long_name, &
-                        &       "getVar2D_WithAttrs_real vector2DX_psi_fields" )
-
-            call getVar2D_WithAttrs_real(file_id, trim(adjustl(vector2DY_psi_fields_info(field_count)%varname)), &
-                        &       1, &
-                        &       vector2DY_psi_fields(:,:, field_count), &
-                        &       vector2DY_psi_fields_info(field_count)%units, &
-                        &       vector2DY_psi_fields_info(field_count)%long_name, &
-                        &       "getVar2D_WithAttrs_real vector2DY_psi_fields" )
+        ! Only potentials are consumed by filtering. Read their actual
+        ! physical extents, not the padded velocity workspace.
+        do field_count=1,num_vector2D_fields
+            call load_potential(phi2D_fields_info(field_count)%varname,phi2D_fields(:,:,field_count),.false.,[1])
+            call load_potential(psi2D_fields_info(field_count)%varname,psi2D_fields(:,:,field_count),.true.,[1])
         end do
-
-        do field_count=1, num_vector3D_fields
-            do z_count =1, num_zlevels
-                z_index = z_count !arr_z_index(z_count)
-                call getVar3DatZlevel_real(file_id, trim(adjustl(phi3D_fields_info(field_count)%varname)), &
-                                    &       z_index, 1, &
-                                    &       phi3D_fields(:,:,z_count, field_count), &
-                                    &       phi3D_fields_info(field_count)%units, &
-                                    &       phi3D_fields_info(field_count)%long_name, &
-                                    &       "getVar3DatZlevel_real phi3D" )
-
-                call getVar3DatZlevel_real(file_id, trim(adjustl(psi3D_fields_info(field_count)%varname)), &
-                                    &       z_index, 1, &
-                                    &       psi3D_fields(:,:,z_count, field_count), &
-                                    &       psi3D_fields_info(field_count)%units, &
-                                    &       psi3D_fields_info(field_count)%long_name, &
-                                    &       "getVar3DatZlevel_real psi3D" )
-
-                call getVar3DatZlevel_real(file_id, trim(adjustl(vector3DX_phi_fields_info(field_count)%varname)), &
-                                    &       z_index, 1, &
-                                    &       vector3DX_phi_fields(:,:,z_count, field_count), &
-                                    &       vector3DX_phi_fields_info(field_count)%units, &
-                                    &       vector3DX_phi_fields_info(field_count)%long_name, &
-                                    &       "getVar3DatZlevel_real vector3DX_phi" )
-                
-                call getVar3DatZlevel_real(file_id, trim(adjustl(vector3DY_phi_fields_info(field_count)%varname)), &
-                                    &       z_index, 1, &
-                                    &       vector3DY_phi_fields(:,:,z_count, field_count), &
-                                    &       vector3DY_phi_fields_info(field_count)%units, &
-                                    &       vector3DY_phi_fields_info(field_count)%long_name, &
-                                    &       "getVar3DatZlevel_real vector3DY_phi" )
-
-
-                call getVar3DatZlevel_real(file_id, trim(adjustl(vector3DX_psi_fields_info(field_count)%varname)), &
-                                    &       z_index, 1, &
-                                    &       vector3DX_psi_fields(:,:,z_count, field_count), &
-                                    &       vector3DX_psi_fields_info(field_count)%units, &
-                                    &       vector3DX_psi_fields_info(field_count)%long_name, &
-                                    &       "getVar3DatZlevel_real vector3DX_psi" )
-                
-                call getVar3DatZlevel_real(file_id, trim(adjustl(vector3DY_psi_fields_info(field_count)%varname)), &
-                                    &       z_index, 1, &
-                                    &       vector3DY_psi_fields(:,:,z_count, field_count), &
-                                    &       vector3DY_psi_fields_info(field_count)%units, &
-                                    &       vector3DY_psi_fields_info(field_count)%long_name, &
-                                    &       "getVar3DatZlevel_real vector3DY_psi" )
-
+        do field_count=1,num_vector3D_fields
+            do z_count=1,nzu
+                call load_potential(phi3D_fields_info(field_count)%varname, &
+                    phi3D_fields(:,:,z_count,field_count),.false.,[z_count,1])
+                call load_potential(psi3D_fields_info(field_count)%varname, &
+                    psi3D_fields(:,:,z_count,field_count),.true.,[z_count,1])
             end do
         end do
-
-        ! A masked file does not retain the extension over land. Never
-        ! pass its missing-value sentinel to a later filter-only run.
-        if (config%domain_type == 'regional' .and. config%grid_type /= 'C') then
-            do field_count = 1, num_vector2D_fields
-                where (phi2D_fields(:,:,field_count) == nf90_fill_double) phi2D_fields(:,:,field_count) = 0
-                where (psi2D_fields(:,:,field_count) == nf90_fill_double) psi2D_fields(:,:,field_count) = 0
-            end do
-            do field_count = 1, num_vector3D_fields
-                where (phi3D_fields(:,:,:,field_count) == nf90_fill_double) phi3D_fields(:,:,:,field_count) = 0
-                where (psi3D_fields(:,:,:,field_count) == nf90_fill_double) psi3D_fields(:,:,:,field_count) = 0
-            end do
-        endif
-        if (latitude_reversed) call reverse_helmholtz_output_latitude()
-        ncerr = nf90_close(file_id)
-        print *, 'closed file  ', trim(adjustl(filename)), ' ... '
-
+        ncerr=nf90_close(file_id)
+        if (ncerr/=nf90_noerr) call handle_err(ncerr,'closing decomposition')
+    contains
+        subroutine load_potential(name,field,stream,record)
+            character(*), intent(in) :: name
+            real(real_kind), intent(out) :: field(:,:)
+            logical, intent(in) :: stream
+            integer, intent(in) :: record(:)
+            integer :: id,m,n,rc
+            real(real_kind), allocatable :: values(:,:)
+            m=nxu; n=nyu
+            if (stream.and.config%output_grid=='C') then
+                n=nyu-1
+                if (config%domain_type=='regional') m=nxu-1
+            endif
+            allocate(values(m,n))
+            rc=nf90_inq_varid(file_id,trim(name),id)
+            if (rc/=nf90_noerr) call handle_err(rc,'finding '//name)
+            rc=nf90_get_var(file_id,id,values,start=[1,1,record])
+            if (rc/=nf90_noerr) call handle_err(rc,'reading '//name)
+            if (latitude_reversed) call reverse_y(values)
+            where (values==nf90_fill_double) values=0
+            field=0
+            field(:m,:n)=values
+        end subroutine
     end subroutine
 
     ! Write gathered coarse-grained fields and coordinate metadata.

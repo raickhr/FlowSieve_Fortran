@@ -35,7 +35,7 @@ verbose      = .true.
 /
 
 &solver
-discretization = 'native_a'
+output_grid = 'A'
 solver_type    = 'mg'
 ncoarse_levels = 4
 max_iterations = 20000

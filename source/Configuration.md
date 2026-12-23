@@ -9,7 +9,7 @@ Start with the closest working file:
 | Case | Namelist relative to the repository root |
 | --- | --- |
 | Global collocated 10 m winds, native A-grid CG + GMG | `tests/ERA5_U10_helmholtz_decomp_test/flowsieve.in` |
-| Global staggered analytical winds, native C-grid CG + GMG | `tests/analytical_vel_Helmholtz_decomp_test/production/flowsieve.in` |
+| Global analytical winds, three grid pairs with CG + GMG | `tests/analytical_vel_Helmholtz_decomp_test/production/flowsieve.in` |
 | Regional ROMS RHO-point currents, native A-grid, zero extension and masked output | `tests/ROMS_Agrid_test/flowsieve.in` |
 | Mixed scalar and vector list syntax, not a bundled regional case | `tests/flowsieve.in` |
 
@@ -36,8 +36,8 @@ Start with the closest working file:
 | `OutputPath` | set | Directory for new files and, when reusing potentials, existing decomposition files. Create it before a direct run. |
 
 Relative paths use the process working directory. The launchers change
-into the case directory. File names are case-sensitive; note ERA5's
-`INPUT` and `OUTPUT` versus the analytical case's `input` and `output`.
+into the selected mode directory. The analytical, ERA5 and ROMS production
+launchers use case-sensitive `INPUT` and `OUTPUT` directories.
 
 ## 2. `&grid`
 
@@ -56,9 +56,9 @@ a regular latitude–longitude globe, with periodic longitude and two pole
 rows. Do not duplicate the seam longitude. The reader normalizes descending
 latitude for the solve and restores input order for decomposition output.
 
-**Regional and coastal limits:** use `grid_type='A'`, `domain_type='regional'`
+**Regional and coastal limits:** use `domain_type='regional'`
 and `solver_type='cg_gamg'`, `'mg'` or `'lsqr'` on a regular, nonpolar
-longitude–latitude patch. All horizontal
+longitude–latitude patch. Regional C input can supply a center `wet_mask` (otherwise all centers are active). For A input, all horizontal
 velocity components, records and depths must share one wet mask. The
 first X component defines it from `_FillValue`, nonfinite values and
 magnitudes above `1d20`; zero speed alone is not land. See
@@ -92,7 +92,7 @@ and levels for each file. Use files with compatible dimensions. No `nx`,
 
 For time-varying A-grid 2-D data the reader identifies the time dimension
 by `timevar_name`; place it first or last in the variable. The production
-C-grid reader expects the single-record layout of the generated fixture.
+C-grid reader accepts `(time, y, x)`, `(time, level, y, x)` and the analytical fixture’s `(y, x, time)` layout.
 The 3-D reader uses a common vertical index for all components, not a
 separate staggered vertical axis. Data variables need `units` and `long_name`.
 
@@ -112,6 +112,18 @@ time and level metadata. Turning both off still invokes the reload path.
 
 ## 6. `&solver`
 
+Choose **one** Helmholtz path. Remove the former `discretization` namelist
+entry: it is now derived output metadata, not a separate switch.
+
+| `&grid` grid_type | `&solver` output_grid | Operation | NetCDF discretization |
+| --- | --- | --- | --- |
+| A | A | Centered conservative FD, no interpolation | `centered_a` |
+| A | C | Interpolate once to faces, then conservative C-grid solve | `a_to_c` |
+| C | C | Conservative solve on the input faces | `native_c` |
+
+C → A and simultaneous A and C output are rejected. See the
+[operator equations](About-this-code.md#helmholtz-solvers-and-differentiation-operators).
+
 | Variable | Type / default | Meaning |
 | --- | --- | --- |
 | `ncoarse_levels` | integer, set | Number of levels **including** the original grid. Use at least one for a solve. |
@@ -119,20 +131,19 @@ time and level metadata. Turning both off still invokes the reload path.
 | `abs_tol` | real, set | Absolute convergence tolerance passed to PETSc. |
 | `rel_tol` | real, set | Relative solver tolerance. It is not the relative reconstruction error of the wind. |
 | `div_tol` | real, set | Read for compatibility. The current solve sets PETSc's residual-growth threshold to `1d8` instead. This is unrelated to physical divergence. |
-| `discretization` | string, `'auto'` | `'native_c'` takes C-grid faces; `'interpolated_c'` transfers A-grid winds to faces and back; `'native_a'` solves directly at A-grid locations. `'finite_volume'` uses face-weighted flux and circulation balances for regional A-grid input. Auto selects native C for C input, interpolated C otherwise. Masked native A requires land fill. |
-| `output_grid` | string, `'auto'` | Unfiltered Helmholtz output. Auto keeps the input layout. For regional `'finite_volume'` choose `'A'` (centers), `'C'` (staggered faces), or `'both'` (separate files). Other discretizations retain their input grid. |
+| `output_grid` | string, `'auto'` | Defaults to input. Set `'A'` or `'C'` for A input; C input requires C output. The grid pair selects the operator. |
 | `solver_type` | string, `'mg'` | `'lsqr'` solves a row-scaled rectangular problem. `'cg_gamg'` solves normal equations using CG with GAMG preconditioning. `'mg'` uses CG with geometric V-cycles on the normal equations of the LSQR operator. |
 | `regularization` | real, `0d0` | Zero disables the penalty. Positive λ adds a diagonal shift λ to the CG normal matrix, or rows scaled by √λ with zero targets for LSQR. |
-| `pole_constraint_weight` | real, `1d0` | LSQR and MG multiplier on the pole-consistency and gauge equations, not the velocity rows. Keep positive to retain both constraints. |
+| `pole_constraint_weight` | real, `1d0` | Positive weight for the two global C-grid gauge rows; polar potential equality is exact. |
 | `coarse_interpolation_order` | integer, `2` | Nested initial guesses only (MG uses bilinear corrections): `2` for linear or `4` for four-point Lagrange interpolation along each axis. |
-| `velocity_interpolation_order` | integer, `2` | For `'interpolated_c'` and `'finite_volume'`: centered Lagrange midpoints of order `2`, `4`, `6` or `8`. Drops by two orders at a time near open edges or missing samples. Both native methods bypass it. |
+| `velocity_interpolation_order` | integer, `2` | Only for A → C: centered Lagrange midpoints of order `2`, `4`, `6` or `8`. Drops by two orders at a time near open edges or missing samples. Both native methods bypass it. |
 
 Omitting `solver_type` selects CG with geometric multigrid (`'mg'`), which
 requires at least two levels. For a single level, explicitly select
 `'lsqr'` or `'cg_gamg'`. The production examples use `rel_tol=1d-12` and
-`regularization=0d0`. ERA5 and ROMS select `native_a`, the analytical case `native_c`. To compare solvers,
+`regularization=0d0`. The three production launchers support A → A, A → C and C → C. To compare solvers,
 change only `solver_type`, keep the same hierarchy and inspect the physical
-diagnostics as well as PETSc convergence. Global LSQR and MG use the same row weights; CG/GAMG does not. For the numerical details see [Program workflow](About-this-code.md).
+diagnostics as well as PETSc convergence. All linear solvers use the same physical row weights. For the numerical details see [Program workflow](About-this-code.md).
 
 ## 7. `&runtime`
 
@@ -220,7 +231,7 @@ The reader replaces magnitudes above `1d20` with zero. When filling is
 enabled, nonfinite values are also zeroed before applying the mask rules.
 The regional A-grid decomposition derives its mask before this replacement.
 Enabling filling includes land in the velocity equations and, for
-`interpolated_c`, in the interpolation stencils. It does not establish a no-flow boundary condition. Output
+A → C, in the interpolation stencils. It does not establish a no-flow boundary condition. Output
 land points use the NetCDF missing value, not the interpolation value.
 
 ## Complete ERA5 example

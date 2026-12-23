@@ -200,49 +200,49 @@ module netcdf_io
         print *,'complete reading ', varname_in_ncfile
     end subroutine
 
-    subroutine getVar2D_C_WithAttrs_real(fileid, varname_in_ncfile, component, time_index, varArr, units, long_name, error_string)
-        ! Read a staggered C-grid vector component and pad it into the
-        ! internal full-grid storage used by the production workflow.
-        integer, intent(in) :: fileid, time_index
-        character(*), intent(in) :: varname_in_ncfile, component, error_string
-        character(len=units_len), intent(out) :: units
-        character(len=longname_len), intent(out) :: long_name
-        real(kind=real_kind), intent(out) :: varArr(:,:)
-        integer :: ncerr, varid
-        real(kind=real_kind), allocatable :: tmp_u(:,:,:), tmp_v(:,:,:)
-
-        ncerr = nf90_inq_varid(fileid, varname_in_ncfile, varid)
-        if (ncerr /= nf90_noerr) call handle_err(ncerr, error_string)
-        ncerr = nf90_get_att(fileid, varid, 'units', units)
-        if (ncerr /= nf90_noerr) call handle_err(ncerr, 'error obtaining units of '//varname_in_ncfile)
-        ncerr = nf90_get_att(fileid, varid, 'long_name', long_name)
-        if (ncerr /= nf90_noerr) call handle_err(ncerr, 'error obtaining long_name of '//varname_in_ncfile)
-
-        varArr = 0.0_real_kind
-        if (trim(adjustl(component)) == 'u') then
-            if (trim(adjustl(config%domain_type)) == 'global') then
-                allocate(tmp_u(1,nxu,nyu))
+    subroutine read_c_component(fileid,name,component,time_index,values,units,long_name,level)
+        ! Accept (time,[level,]y,x) and the analytical fixture's (y,x,time).
+        integer, intent(in) :: fileid,time_index
+        integer, optional, intent(in) :: level
+        character(*), intent(in) :: name,component
+        character(*), intent(out) :: units,long_name
+        real(real_kind), intent(out) :: values(:,:)
+        integer :: rc,id,m,n,dims(4),nd,shape_in(4),k
+        real(real_kind), allocatable :: buf(:,:)
+        rc=nf90_inq_varid(fileid,name,id)
+        if (rc/=nf90_noerr) call handle_err(rc,'finding '//name)
+        rc=nf90_get_att(fileid,id,'units',units)
+        if (rc/=nf90_noerr) call handle_err(rc,'reading units of '//name)
+        rc=nf90_get_att(fileid,id,'long_name',long_name)
+        if (rc/=nf90_noerr) long_name=name
+        m=nxu
+        n=nyu
+        if (component=='u'.and.config%domain_type=='regional') m=nxu-1
+        if (component=='v') n=nyu-1
+        rc=nf90_inquire_variable(fileid,id,ndims=nd)
+        if (rc/=nf90_noerr.or.nd/=merge(4,3,present(level))) error stop 'Bad staggered variable rank'
+        rc=nf90_inquire_variable(fileid,id,dimids=dims)
+        if (rc/=nf90_noerr) call handle_err(rc,'reading dimensions of '//name)
+        do k=1,nd
+            rc=nf90_inquire_dimension(fileid,dims(k),len=shape_in(k))
+            if (rc/=nf90_noerr) call handle_err(rc,'reading shape of '//name)
+        end do
+        allocate(buf(m,n))
+        if (all(shape_in(:2)==[m,n])) then
+            if (present(level)) then
+                rc=nf90_get_var(fileid,id,buf,start=[1,1,level,time_index],count=[m,n,1,1])
             else
-                allocate(tmp_u(1,nxu-1,nyu))
+                rc=nf90_get_var(fileid,id,buf,start=[1,1,time_index],count=[m,n,1])
             endif
-            ncerr = nf90_get_var(fileid, varid, tmp_u)
-            if (ncerr == nf90_noerr) then
-                if (trim(adjustl(config%domain_type)) == 'global') then
-                    varArr(1:nxu,1:nyu) = tmp_u(1,:,:)
-                else
-                    varArr(1:nxu-1,1:nyu) = tmp_u(1,:,:)
-                endif
-            endif
-            deallocate(tmp_u)
+        else if (nd==3.and.all(shape_in(2:3)==[m,n])) then
+            rc=nf90_get_var(fileid,id,buf,start=[time_index,1,1],count=[1,m,n])
         else
-            allocate(tmp_v(1,nxu,nyu-1))
-            ncerr = nf90_get_var(fileid, varid, tmp_v)
-            if (ncerr == nf90_noerr) varArr(1:nxu,1:nyu-1) = tmp_v(1,:,:)
-            deallocate(tmp_v)
+            error stop 'Unexpected C-grid component dimensions'
         endif
-        if (ncerr /= nf90_noerr) call handle_err(ncerr, error_string)
+        if (rc/=nf90_noerr) call handle_err(rc,'reading '//name)
+        values=0
+        values(:m,:n)=buf
     end subroutine
-
 
     subroutine defineDimension(file_id, dimlen, dim_id, dim_name, error_string)
         ! Define one output NetCDF dimension.

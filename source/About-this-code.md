@@ -41,7 +41,7 @@ the two potential grids. Native A uses collocated coordinates for both. The coar
 its 0.02 graph threshold excludes weak links from aggregation only.
 The hierarchy is reused across velocity pairs and depths.
 
-On a regional interpolated C grid without regularization, both CG solvers fix one reference φ
+On a regional C output grid without regularization, both CG solvers fix one reference φ
 per connected active patch and pin unused unknowns to zero. Compare
 velocities or remove the constant offset per patch before comparing φ.
 With positive regularization the diagonal shift already fixes those modes.
@@ -70,118 +70,148 @@ the configured factors, normally `4, 2, 1`:
    same geographic patch. Ranks exchange information at each iteration.
    Matrices and solver objects are reused for subsequent winds and depths.
 5. **Gather and reconstruct.** Gather the potentials to rank zero. Only
-   factor 1 is copied to the output grid. For native A evaluate the same
-   collocated derivatives. Otherwise compute face velocities using
-   the same spherical metrics as the matrix, then transfer them back to
-   centers for A-grid output.
+   factor 1 is used for output. Evaluate the same velocity rows as the
+   solver, at centers for A output or at faces for C output.
 
 More ranks can change the cost of an iteration, but do not guarantee fewer
 iterations. The reported starting ratio `||A x_initial - b||₂ / ||b||₂`
 measures the fit before solving. Compare the [physical diagnostics](Running.md)
 separately.
 
-## Native A-grid equations
+## Helmholtz solvers and differentiation operators
 
-Set `discretization='native_a'` to fit both components where they are sampled.
-No velocity interpolation or post-solve residual reassignment is used on
-interior points. On a regular longitude–latitude mesh with physical
-spacings Δx = R cos(latitude) Δlongitude and Δy = R Δlatitude, the components are:
+Select the input layout with **grid_type** in **&grid** and the output layout
+with **output_grid** in **&solver**. There are exactly three paths:
 
-- Potential: (−D⁺x φ / Δx, −D⁺y φ / Δy).
-- Rotational: (D⁻y ψ / Δy, −D⁻x ψ / Δx).
+| Input → output | Velocity data fitted | Saved velocity and diagnostic locations |
+| --- | --- | --- |
+| A → A | Original eastward and northward samples | Both components, divergence and curl at centers |
+| A → C | Interpolated eastward U and northward V face samples | Velocities on faces, divergence at centers, curl at corners |
+| C → C | Original staggered U and V samples | Same as A → C, without interpolation |
 
-D⁺ uses weights (−2, −3, 6, −1)/6 at offsets −1 through 2. D⁻ is its
-negative reflection. This third-order pair responds to alternating samples
-that a centered first derivative misses. At open stencil ends it reduces
-to a first difference. The compatible divergence uses D⁻ on (Δy u, Δx v);
-the compatible curl uses D⁺ on (Δy v, −Δx u). Sum the respective differences
-and divide by Δx Δy. Mixed differences commute on complete interior stencils.
-This cancellation is a consistency check, not a claim that either recovered
-component is the unique physical wind.
+The output grid selects the differential operator. The linear solver only
+changes how the weighted fit is computed. For each horizontal slice, let
+{math}`x=(\phi,\psi)^T` denote the velocity potential and streamfunction, {math}`b`
+the target velocities and {math}`B` the velocity reconstruction below. The signs
+are **minus** the gradient of {math}`\phi` and the clockwise rotated gradient of
+{math}`\psi`. Let {math}`M=W^{1/2}B` and {math}`r=W^{1/2}b` with any zero-target reference
+rows appended. The least-squares objective and normal equations are
 
-Global longitude wraps. The existing φ pole constraints and two reference
-equations remain. The southernmost v equation uses a half-cell cap width;
-ψ has no northern pole row. Output retains the input convention for u at
-both poles and v at the north pole; neither pole enters reconstruction norms.
-
-For the experimental regional variant the rectangular domain must be fully
-active. Fill land before the solve; the output mask is still applied. Both
-potentials use the entire grid, with zero exterior φ on east/north and
-zero exterior ψ on west/south. These mixed boundary conditions select a
-particular split and are **not** a no-normal-flow condition at the coast.
-Use the interpolated C option for the previous regional boundary convention.
-
-## Global C-grid equations
-
-The following describes the active `set_mat_cgrid` operator, not the
-older cell-centered routines in the same module. The sign convention for
-metric-aware differences `Dx` and `Dy` is:
-
-```text
-u = -Dx(phi) + Dy(psi)
-v = -Dy(phi) - Dx(psi)
+```{math}
+\min_x \|Mx-r\|_2^2+\alpha\|x\|_2^2,\qquad
+(M^TM+\alpha I)x=M^Tr.
 ```
 
-The curl-free component is the negative gradient of φ. The divergence-free
-component comes from ψ. Longitude spacing in metres is proportional to the
-cosine of the evaluation latitude; the v-face metric uses the midpoint
-between latitude rows.
+LSQR works on the rectangular matrix (adding {math}`\sqrt{\alpha}I` penalty rows
+when requested). CG with GAMG or geometric multigrid works on the normal
+equations. These are **velocity fits**, not separate Poisson solves with
+precomputed divergence and curl as input. The metric is built into the
+discrete operators. The normal residual measures convergence, not the
+velocity error or the two diagnostic identities.
 
-| Quantity | Location | Number in a periodic global solve |
-| --- | --- | --- |
-| φ | Centers | `nx × ny` |
-| ψ | Corners, offset by half a cell along both axes | `nx × (ny − 1)` |
-| u equations | East faces, excluding the pole rows | `nx × (ny − 2)` |
-| v equations | Faces between latitude rows | `nx × (ny − 1)` |
-| Pole equations | Differences of adjacent φ values at each pole | `2 × nx` |
-| Gauge equations | Fix the first value of each potential | `2` |
+### A → A: conservative centered differences
 
-The final longitude face connects to the first column. The last ψ row in
-the internal rectangular field buffer is padding, not a physical sample.
-The pole constraints make φ independent of longitude at each pole. At the
-singular A-grid pole rows the output keeps the input wind in the curl-free
-component and sets the divergence-free component to zero. Adjacent rows
-are reconstructed normally.
+Use longitude {math}`\lambda`, latitude {math}`\theta` in radians, {math}`c_j=\cos\theta_j`
+and {math}`R=6\,370\,000` m. On a regular grid define
 
-### Solver choices
+```{math}
+D_\lambda f_{ij}=\frac{f_{i+1,j}-f_{i-1,j}}{2\Delta\lambda},\qquad
+D_\theta f_{ij}=\frac{f_{i,j+1}-f_{i,j-1}}{2\Delta\theta}.
+```
 
-All three solvers use the same potential locations. Set `solver_type` in
-the [namelist](Configuration.md) to select the method.
+With {math}`X=D_\lambda/(R c_j)` and {math}`Y=D_\theta/R`, the two velocity rows and
+their weights are
 
-- **CG with geometric multigrid** (`mg`, default) uses the same global row
-  weights as LSQR and forms the normal equations. The configured factors
-  define the V-cycle, with one GAMG application at the coarsest level.
-- **LSQR** (`lsqr`) works directly on the rectangular system with normalized
-  velocity rows and corresponding right-hand sides. It does not form
-  the normal matrix. A positive regularization λ appends √λ times the
-  identity with zero targets.
-- **CG/GAMG** (`cg_gamg`) forms the normal system
-  `(AᵀA + λI)x = Aᵀb` and applies conjugate gradients with PETSc's
-  algebraic multigrid preconditioner. It does not apply LSQR's row
-  normalization. GAMG's internal levels are distinct from the configured
-  grid factors.
+```{math}
+B_A x =
+\begin{bmatrix}-X&Y\\-Y&-X\end{bmatrix}
+\begin{bmatrix}\phi\\\psi\end{bmatrix},
+\qquad W_u=W_v=R^2 c_j\,\Delta\lambda\,\Delta\theta .
+```
 
-Both CG paths use an unpreconditioned residual norm and a GAMG aggregation
-threshold of 0.02. For geometric MG that threshold applies only to the
-coarsest solve.
+The diagnostic uses the same symmetric interior stencil. Keep the metric
+**inside** the latitude difference; do not expand the product:
 
-## Regional A-grid equations with interpolated C faces
+```{math}
+\operatorname{div}_A(u,v)=
+\frac{D_\lambda u+D_\theta(cv)}{R c_j},\qquad
+\operatorname{curl}_A(u,v)=
+\frac{D_\lambda v-D_\theta(cu)}{R c_j}.
+```
 
-This is the alternative `interpolated_c` layout, not the native ROMS
-example. There are no pole or seam equations. With `do_land_fill=.true.`, every RHO point participates: first
-extend the input, then restrict and interpolate, solve on the full rectangle
-and interpolate back to centers. Land values count throughout the selected stencil. Only the rectangle's exterior has
-zero streamfunction. Zero input velocity on land does **not** constrain
-the two decomposed components individually to be zero there.
+For the rotational velocity {math}`(Y\psi,-X\psi)` the divergence numerator
+reduces to {math}`(D_\lambda D_\theta-D_\theta D_\lambda)\psi/R`. For the
+potential velocity {math}`(-X\phi,-Y\phi)` the curl has the opposite commutator
+on {math}`\phi`. Both vanish on complete interior stencils because the mixed
+differences commute. This tests discrete consistency, not uniqueness:
+the interior stencil cannot detect a strictly alternating pattern.
 
-With `do_land_fill=.false.`, only faces joining two wet centers participate.
-Corners touching land have zero streamfunction, and interpolation falls
-back to available wet neighbors. This alternative does not fit independent
-circulations around islands. The two conventions define different regional
-decompositions, even when their reconstructed velocities are similar.
+At open west/south boundaries the ghost values are the nearest {math}`\phi`
+and its counterpart {math}`-\psi`; east/north use {math}`-\phi` and {math}`\psi`.
+Geometric multigrid coarsens even and odd indices separately because the
+normal operator connects points two indices apart. Masked A → A data need
+land filling. Diagnostics exclude land, its incomplete stencils and the
+outermost regional row/column on each side. Global longitude wraps. At
+the two singular poles the solver pins unused potential slots to zero,
+copies the wind into the potential component for output only, and closes
+the latitude stencil at the first and last nonpolar rows. Global A-grid
+derivatives omit the poles and their immediate neighbors.
 
-Both modes retain the original `wet_mask` (1 for water). The writers mask
-copies of the data, not the arrays used for subsequent filtering.
+### A → C and C → C: flux and circulation
+
+For A → C the default interpolation first forms
+
+```{math}
+U_{i+1/2,j}=\tfrac12(u_{i,j}+u_{i+1,j}),\qquad
+V_{i,j+1/2}=\tfrac12(v_{i,j}+v_{i,j+1}).
+```
+
+Higher-order midpoint interpolation is optional. The same transfer routine
+supplies the matrix RHS and the saved **input_** velocities. For C → C
+this routine copies the supplied face values. Neither path interpolates
+the answer back to centers.
+
+Place {math}`\phi` at centers and {math}`\psi` at corners. Let {math}`d` be the distance
+between neighboring centers and {math}`L` the tangential length of their shared
+face. Subscripts on potential differences below refer to the points
+immediately adjacent to that face. The reconstruction is
+
+```{math}
+U=-\frac{\phi_E-\phi_W}{d_U}+\frac{\psi_N-\psi_S}{L_U},
+\qquad
+V=-\frac{\phi_N-\phi_S}{d_V}-\frac{\psi_E-\psi_W}{L_V}.
+```
+
+For a regular patch {math}`d_U=R c_j\Delta\lambda`, {math}`L_U=R\Delta\theta`,
+{math}`d_V=R\Delta\theta` and {math}`L_V=R\cos(\theta_{j+1/2})\Delta\lambda`.
+Latitude spans use actual neighboring coordinates. Each face row and its
+target are scaled by {math}`\sqrt{dL}`, so the transpose sums normal fluxes
+with weight {math}`L` and oriented circulations with weight {math}`d`.
+
+For a center cell of area {math}`A` and a corner dual cell of area {math}`A^*`, use
+the **stored faces directly**. With E, W, N and S now denoting the edges
+of the corresponding integration cell,
+
+```{math}
+\operatorname{div}_C =
+\frac{U_E L_E-U_W L_W+V_N L_N-V_S L_S}{A},
+\qquad
+\operatorname{curl}_C =
+\frac{V_E d_E-V_W d_W-U_N d_N+U_S d_S}{A^*}.
+```
+
+Each area is {math}`R^2\Delta\lambda(\sin\theta_N-\sin\theta_S)` using that
+cell's latitude bounds. Oriented potential differences telescope around
+a complete loop. The two cross-component diagnostics therefore cancel
+to roundoff even if the reconstruction is imperfect.
+
+Regional U and V dimensions are {math}`(n_x-1,n_y)` and {math}`(n_x,n_y-1)` in
+Fortran order. A wet face needs two wet neighbors, a wet corner four.
+Outside the active rectangle or at inactive corners the streamfunction
+is zero. When land is filled, the solve includes the extension but the
+output restores the original mask. Global U and corner grids retain the
+periodic seam face; U at the poles is excluded from the fit. All longitudes
+share one {math}`\phi` at each pole. Reference rows fix the potential offsets.
 
 ## Source map
 
@@ -198,7 +228,7 @@ in the right column when tracing a case.
 | Solver hierarchy | `multiGridHelmHoltz.F90` | `init_helmholtz`, `solveByMultiGrid`, `helmholtzDecompAllVecFields` |
 | Geometric V-cycle | `helmHoltzDecomp.F90` | `configure_mg`, `build_transfer`, `configure_gamg`, `anchor_regional` |
 | Nested and velocity transfers | `coarsening.F90`, `interpolation.F90` | `coarsenField`, `prolong_potentials`, `midpoints` |
-| PETSc systems | `helmHoltzDecomp.F90` | `set_mat_cgrid`, `set_rhs_cgrid`, `set_lhs_cgrid`, `solve_system`, `get_lhsOnZero_cgrid` |
-| Reconstruction | `operators.F90` | `getPolTorVelFD` differentiates the potentials at faces |
+| PETSc systems | `helmHoltzDecomp.F90` | `set_mat`, `set_rhs`, `set_lhs`, `solve_system`, `get_lhsOnZero` |
+| Reconstruction | `operators.F90` | `getPolTorVelFD` differentiates the potentials at centers or faces |
 | Spatial filtering | `filterparallel.F90` | `dividework`, `filter_allvars`, `get_kernel` |
 | Precision and units | `kinds.F90`, `constants.F90` | Numeric kinds, radius and physical constants |
