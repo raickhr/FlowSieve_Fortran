@@ -24,7 +24,7 @@ Initialize PETSc and MPI
 The two stages called “coarse” serve different purposes. A **solver level**
 provides a correction or a starting guess. A **filter length**
 specifies a physical averaging scale in kilometres. The decomposition-only
-global examples use three solver levels, while ROMS uses four levels.
+global examples use three solver levels, while ROMS and MOM6 use four.
 
 ## One Helmholtz solve
 
@@ -41,7 +41,7 @@ the two potential grids. Native A uses collocated coordinates for both. The coar
 its 0.02 graph threshold excludes weak links from aggregation only.
 The hierarchy is reused across velocity pairs and depths.
 
-On a regional C output grid without regularization, both CG solvers fix one reference φ
+On a regional C-grid solve without regularization, both CG solvers fix one reference φ
 per connected active patch and pin unused unknowns to zero. Compare
 velocities or remove the constant offset per patch before comparing φ.
 With positive regularization the diagonal shift already fixes those modes.
@@ -71,7 +71,8 @@ the configured factors, normally `4, 2, 1`:
    Matrices and solver objects are reused for subsequent winds and depths.
 5. **Gather and reconstruct.** Gather the potentials to rank zero. Only
    factor 1 is used for output. Evaluate the same velocity rows as the
-   solver, at centers for A output or at faces for C output.
+   solver, at centers for A → A or at faces otherwise. For C → A, average
+   the reconstructed components to centers before writing.
 
 More ranks can change the cost of an iteration, but do not guarantee fewer
 iterations. The reported starting ratio `||A x_initial - b||₂ / ||b||₂`
@@ -81,15 +82,17 @@ separately.
 ## Helmholtz solvers and differentiation operators
 
 Select the input layout with **grid_type** in **&grid** and the output layout
-with **output_grid** in **&solver**. There are exactly three paths:
+with **output_grid** in **&solver**. There are four paths:
 
 | Input → output | Velocity data fitted | Saved velocity and diagnostic locations |
 | --- | --- | --- |
 | A → A | Original eastward and northward samples | Both components, divergence and curl at centers |
 | A → C | Interpolated eastward U and northward V face samples | Velocities on faces, divergence at centers, curl at corners |
 | C → C | Original staggered U and V samples | Same as A → C, without interpolation |
+| C → A | Original staggered U and V samples | Reconstructed velocities averaged to centers |
 
-The output grid selects the differential operator. The linear solver only
+Only A → A uses centered differences. The other three paths fit face
+velocities with the staggered operator. The linear solver only
 changes how the weighted fit is computed. For each horizontal slice, let
 {math}`x=(\phi,\psi)^T` denote the velocity potential and streamfunction, {math}`b`
 the target velocities and {math}`B` the velocity reconstruction below. The signs
@@ -157,7 +160,7 @@ copies the wind into the potential component for output only, and closes
 the latitude stencil at the first and last nonpolar rows. Global A-grid
 derivatives omit the poles and their immediate neighbors.
 
-### A → C and C → C: flux and circulation
+### A → C, C → C and C → A: flux and circulation
 
 For A → C the default interpolation first forms
 
@@ -167,9 +170,9 @@ V_{i,j+1/2}=\tfrac12(v_{i,j}+v_{i,j+1}).
 ```
 
 Higher-order midpoint interpolation is optional. The same transfer routine
-supplies the matrix RHS and the saved **input_** velocities. For C → C
-this routine copies the supplied face values. Neither path interpolates
-the answer back to centers.
+supplies the matrix RHS and the saved **input_** velocities. For C input
+this routine copies the supplied face values. Only C → A averages the
+reconstructed face velocities back to centers.
 
 Place {math}`\phi` at centers and {math}`\psi` at corners. Let {math}`d` be the distance
 between neighboring centers and {math}`L` the tangential length of their shared
@@ -203,10 +206,18 @@ of the corresponding integration cell,
 Each area is {math}`R^2\Delta\lambda(\sin\theta_N-\sin\theta_S)` using that
 cell's latitude bounds. Oriented potential differences telescope around
 a complete loop. The two cross-component diagnostics therefore cancel
-to roundoff even if the reconstruction is imperfect.
+to roundoff even if the reconstruction is imperfect. This cancellation
+applies to the native face operators, not necessarily to centered derivatives
+after C → A averaging. Use C → C to check the original face fluxes.
 
-Regional U and V dimensions are {math}`(n_x-1,n_y)` and {math}`(n_x,n_y-1)` in
-Fortran order. A wet face needs two wet neighbors, a wet corner four.
+C-grid **files** use the MOM6 layout in Fortran order: U has
+{math}`(n_x+1,n_y)`, V has {math}`(n_x,n_y+1)`, and ψ has
+{math}`(n_x+1,n_y+1)`. Exterior faces without a solved value are masked.
+On the globe the first and last U and ψ columns represent the same seam;
+the exterior V rows lie at the poles. The solver and diagnostics use each
+physical face once. Regional **computational** U and V dimensions are
+{math}`(n_x-1,n_y)` and {math}`(n_x,n_y-1)`; global U retains {math}`n_x`
+distinct columns. A wet face needs two wet neighbors, a wet corner four.
 Outside the active rectangle or at inactive corners the streamfunction
 is zero. When land is filled, the solve includes the extension but the
 output restores the original mask. Global U and corner grids retain the

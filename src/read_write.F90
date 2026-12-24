@@ -9,6 +9,7 @@ module read_write
     use gridModule
     use filterparallel
     use constants
+    use operators, only: getPolTorVelFD
     implicit none
 
     contains
@@ -136,7 +137,10 @@ module read_write
 
         integer :: ncerr, file_id, lon_varid, lat_varid
         integer :: i, j
-        real(kind=real_kind), allocatable :: lon(:,:), lat(:,:)
+        character(len=units_len) :: units
+        character(len=longname_len) :: long_name
+        real(kind=real_kind), allocatable :: lon(:,:), lat(:,:), c_u(:,:), c_v(:,:)
+        logical, allocatable :: wet_u(:,:), wet_v(:,:)
         real(kind=real_kind) :: dlon, dlat, lon_scale, lat_scale
 
         !---- Open file
@@ -213,6 +217,23 @@ module read_write
                         ncerr=nf90_get_var(file_id,id,grid_mask)
                         if (ncerr/=nf90_noerr) call handle_err(ncerr,'reading C-grid center mask')
                         if (latitude_reversed) call reverse_y(grid_mask)
+                    else
+                        ! MOM6 C-grid files do not always carry a center mask.
+                        ! read_c_component returns just the computational faces.
+                        allocate(c_u(nxu-1,nyu),c_v(nxu,nyu-1), &
+                                 wet_u(nxu-1,nyu),wet_v(nxu,nyu-1))
+                        call read_c_component(file_id,trim(config%list_vector2DX_fieldsNames(1)),'u',1, &
+                                             c_u,units,long_name)
+                        call read_c_component(file_id,trim(config%list_vector2DY_fieldsNames(1)),'v',1, &
+                                             c_v,units,long_name)
+                        wet_u=ieee_is_finite(c_u).and.abs(c_u)<=1d20
+                        wet_v=ieee_is_finite(c_v).and.abs(c_v)<=1d20
+                        grid_mask=0
+                        where (wet_u) grid_mask(:nxu-1,:)=1
+                        where (wet_u) grid_mask(2:,:)=1
+                        where (wet_v) grid_mask(:,:nyu-1)=1
+                        where (wet_v) grid_mask(:,2:)=1
+                        deallocate(c_u,c_v,wet_u,wet_v)
                     endif
                 end block
             endif
@@ -550,7 +571,7 @@ module read_write
         logical, allocatable, intent(out) :: dry(:,:)
         integer :: status, mask_id, k, xtype
         integer, allocatable :: wet(:,:)
-        if (config%domain_type == 'regional' .and. config%grid_type /= 'C') then
+        if (config%domain_type == 'regional' .and. config%output_grid == 'A') then
             status = nf90_def_var(file_id, 'wet_mask', nf90_int, [xdim,ydim], mask_id)
             if (status /= nf90_noerr) call handle_err(status, 'defining wet mask')
             do k = 1, size(varids)
@@ -908,17 +929,20 @@ module read_write
         use operators, only: getPolTorVelFD, input_faces
         character(*), intent(in) :: filename
         logical :: periodic
-        integer :: nu, nc, tdim, zdim, tid, zid, maskid, k, level, order
+        integer :: nu, qnu, qnv, nc, tdim, zdim, tid, zid, maskid, k, level, order
         integer :: xd(2), yd(2), xid(2), yid(2), ids(8,num_vector2D_fields+num_vector3D_fields)
         integer :: first, last, stride
         real(real_kind) :: factor
-        real(real_kind), allocatable :: x(:), y(:), cu(:,:), cv(:,:), du(:,:), dv(:,:), work(:,:)
+        real(real_kind), allocatable :: x(:), y(:), xq(:), yq(:), cu(:,:), cv(:,:), du(:,:), dv(:,:), work(:,:)
         logical, allocatable :: wet(:,:), wet_u(:,:), wet_v(:,:), wet_psi(:,:)
         integer, allocatable :: mask(:,:)
         character(len=varname_len) :: xn(2), yn(2)
 
         periodic=config%domain_type=='global'
         nu=merge(nxu,nxu-1,periodic)
+        ! Full MOM6 q axes on disk, independent of the input layout.
+        qnu=nxu+1
+        qnv=nyu+1
         order = config%velocity_interpolation_order
         xn(1) = config%longitude_name
         yn(1) = config%latitude_name
@@ -933,8 +957,8 @@ module read_write
         call check(nf90_put_att(nc,tid,'calendar',trim(timevar_calendar)))
         if (num_vector3D_fields > 0) call axis(vertdim_name,nzu,'',zdim,zid)
         do k=1,2
-            call axis(xn(k),merge(nxu,nu,k==1),config%longitude_units_attr,xd(k),xid(k))
-            call axis(yn(k),nyu+1-k,config%latitude_units_attr,yd(k),yid(k))
+            call axis(xn(k),merge(nxu,qnu,k==1),config%longitude_units_attr,xd(k),xid(k))
+            call axis(yn(k),merge(nyu,qnv,k==1),config%latitude_units_attr,yd(k),yid(k))
         end do
         call check(nf90_def_var(nc,'wet_mask',nf90_int,[xd(1),yd(1)],maskid))
         do k=1,num_vector2D_fields
@@ -952,14 +976,23 @@ module read_write
         factor = merge(180.0_real_kind/acos(-1.0_real_kind),1.0_real_kind,config%coordinate_units=='degrees')
         x = grid_lon(:,1)*factor
         y = grid_lat(1,first:last:stride)*factor
+        allocate(xq(qnu),yq(qnv))
+        xq(2:nxu)=0.5_real_kind*(x(:nxu-1)+x(2:))
+        xq(1)=x(1)-0.5_real_kind*(x(2)-x(1))
+        xq(qnu)=x(nxu)+0.5_real_kind*(x(nxu)-x(nxu-1))
+        yq(2:nyu)=0.5_real_kind*(y(:nyu-1)+y(2:))
+        if (periodic) then
+            ! The global center grid already includes both poles.
+            yq(1)=y(1)
+            yq(qnv)=y(nyu)
+        else
+            yq(1)=y(1)-0.5_real_kind*(y(2)-y(1))
+            yq(qnv)=y(nyu)+0.5_real_kind*(y(nyu)-y(nyu-1))
+        endif
         call check(nf90_put_var(nc,xid(1),x))
         call check(nf90_put_var(nc,yid(1),y))
-        if (periodic) then
-            call check(nf90_put_var(nc,xid(2),x+acos(-1.0_real_kind)*factor/nxu))
-        else
-            call check(nf90_put_var(nc,xid(2),0.5_real_kind*(x(:nxu-1)+x(2:))))
-        endif
-        call check(nf90_put_var(nc,yid(2),0.5_real_kind*(y(:nyu-1)+y(2:))))
+        call check(nf90_put_var(nc,xid(2),xq))
+        call check(nf90_put_var(nc,yid(2),yq))
         wet = grid_mask > 0
         allocate(wet_u(nu,nyu))
         wet_u(:nxu-1,:) = wet(:nxu-1,:) .and. wet(2:,:)
@@ -969,7 +1002,7 @@ module read_write
         allocate(mask(nxu,nyu))
         mask = merge(1,0,wet(:,first:last:stride))
         call check(nf90_put_var(nc,maskid,mask))
-        allocate(cu(nu,nyu),du(nu,nyu),cv(nxu,nyu-1),dv(nxu,nyu-1),work(nxu,nyu))
+        allocate(cu(nu,nyu),du(nu,nyu),cv(nxu,nyu-1),dv(nxu,nyu-1),work(qnu,qnv))
         do k=1,num_vector2D_fields
             call write_pair(ids(:,k),phi2D_fields(:,:,k),psi2D_fields(:,:,k), &
                             vector2DX_fields(:,:,k),vector2DY_fields(:,:,k),[1])
@@ -980,6 +1013,7 @@ module read_write
                                 vector3DX_fields(:,:,level,k),vector3DY_fields(:,:,level,k),[level,1])
             end do
         end do
+        deallocate(xq,yq)
         call check(nf90_close(nc))
     contains
         subroutine check(status)
@@ -1026,31 +1060,118 @@ module read_write
             integer, intent(in) :: var(8),record(:)
             real(real_kind), intent(in) :: phi(:,:),psi(:,:),u(:,:),v(:,:)
             call getPolTorVelFD(psi,phi,grid_dx,grid_dy,grid_lat,u,v,cu,du,cv,dv,grid_active)
-            call put(var(1),phi,wet,record)
-            call put(var(2),psi(:nu,:nyu-1),wet_psi,record)
-            call put(var(3),cu,wet_u,record)
-            call put(var(4),cv,wet_v,record)
-            call put(var(5),du,wet_u,record)
-            call put(var(6),dv,wet_v,record)
+            call put(var(1),phi,wet,record,.false.,.false.)
+            call put(var(2),psi(:nu,:nyu-1),wet_psi,record,.true.,.true.)
+            call put(var(3),cu,wet_u,record,.true.,.false.)
+            call put(var(4),cv,wet_v,record,.false.,.true.)
+            call put(var(5),du,wet_u,record,.true.,.false.)
+            call put(var(6),dv,wet_v,record,.false.,.true.)
             call input_faces(u,v,grid_active,cu,cv)
-            call put(var(7),cu,wet_u,record)
-            call put(var(8),cv,wet_v,record)
+            call put(var(7),cu,wet_u,record,.true.,.false.)
+            call put(var(8),cv,wet_v,record,.false.,.true.)
         end subroutine
 
-        subroutine put(id,values,valid,record)
+        subroutine put(id,values,valid,record,on_xq,on_yq)
             integer, intent(in) :: id,record(:)
             real(real_kind), intent(in) :: values(:,:)
-            logical, intent(in) :: valid(:,:)
-            integer :: i,j,m,n
-            m = size(values,1)
-            n = size(values,2)
-            do j=1,n
-                i = merge(n+1-j,j,latitude_reversed)
-                work(:m,j) = merge(values(:,i),nf90_fill_double,valid(:,i))
+            logical, intent(in) :: valid(:,:),on_xq,on_yq
+            integer :: i,j,m,n,ox,oy
+            ox=merge(1,0,on_xq)
+            oy=merge(1,0,on_yq)
+            m=nxu+ox
+            n=nyu+oy
+            ! Exterior faces are not solved. Only the periodic seam has a
+            ! physical value at both ends; never introduce an extra unknown.
+            work(:m,:n)=nf90_fill_double
+            do j=1,size(values,2)
+                i=merge(size(values,2)+1-j,j,latitude_reversed)
+                work(1+ox:ox+size(values,1),j+oy)=merge(values(:,i),nf90_fill_double,valid(:,i))
             end do
+            if (periodic.and.on_xq) work(1,:n)=work(m,:n)
             call check(nf90_put_var(nc,id,work(:m,:n),start=[1,1,record]))
         end subroutine
     end subroutine write_fv_cgrid
+
+    subroutine convert_c_to_a_fields()
+        ! Convert a native C-grid solution to collocated A-grid output only at
+        ! the final write stage. The solve itself remains on the C grid.
+        integer :: field_count, z_count
+        do field_count = 1, num_vector2D_fields
+            call convert_pair_to_a(phi2D_fields(:,:,field_count), psi2D_fields(:,:,field_count), &
+                vector2DX_fields(:,:,field_count), vector2DY_fields(:,:,field_count), &
+                vector2DX_phi_fields(:,:,field_count), vector2DX_psi_fields(:,:,field_count), &
+                vector2DY_phi_fields(:,:,field_count), vector2DY_psi_fields(:,:,field_count))
+        end do
+        do field_count = 1, num_vector3D_fields
+            do z_count = 1, nzu
+                call convert_pair_to_a(phi3D_fields(:,:,z_count,field_count), psi3D_fields(:,:,z_count,field_count), &
+                    vector3DX_fields(:,:,z_count,field_count), vector3DY_fields(:,:,z_count,field_count), &
+                    vector3DX_phi_fields(:,:,z_count,field_count), vector3DX_psi_fields(:,:,z_count,field_count), &
+                    vector3DY_phi_fields(:,:,z_count,field_count), vector3DY_psi_fields(:,:,z_count,field_count))
+            end do
+        end do
+        ! C-grid face constraints do not provide a collocated velocity on the
+        ! outer regional center row/column. Mark those extrapolated A points
+        ! dry instead of presenting them as solved values.
+        if (config%domain_type == 'regional') then
+            grid_mask(1,:) = 0.0_real_kind
+            grid_mask(nxu,:) = 0.0_real_kind
+            grid_mask(:,1) = 0.0_real_kind
+            grid_mask(:,nyu) = 0.0_real_kind
+        endif
+    contains
+        subroutine convert_pair_to_a(phi, psi, u, v, cfu, dfu, cfv, dfv)
+            real(real_kind), intent(in) :: phi(:,:), u(:,:), v(:,:)
+            real(real_kind), intent(inout) :: psi(:,:)
+            real(real_kind), intent(out) :: cfu(:,:), dfu(:,:), cfv(:,:), dfv(:,:)
+            real(real_kind), allocatable :: cu(:,:), du(:,:), cv(:,:), dv(:,:), work(:,:)
+            integer :: nu
+            nu = merge(nxu, nxu-1, config%domain_type == 'global')
+            allocate(cu(nu,nyu), du(nu,nyu), cv(nxu,nyu-1), dv(nxu,nyu-1))
+            call getPolTorVelFD(psi, phi, grid_dx, grid_dy, grid_lat, u, v, cu, du, cv, dv, grid_active)
+            call face_pair_to_centers(cu, cv, cfu, cfv)
+            call face_pair_to_centers(du, dv, dfu, dfv)
+            allocate(work(nxu,nyu))
+            call corner_to_centers(psi, work)
+            psi = work
+            deallocate(cu, du, cv, dv, work)
+        end subroutine convert_pair_to_a
+
+        subroutine face_pair_to_centers(uface, vface, ucenter, vcenter)
+            real(real_kind), intent(in) :: uface(:,:), vface(:,:)
+            real(real_kind), intent(out) :: ucenter(:,:), vcenter(:,:)
+            integer :: nx, ny
+            nx = size(ucenter,1); ny = size(ucenter,2)
+            if (config%domain_type == 'global') then
+                ! Face i is east of center i; the west face is i-1, including the seam.
+                ucenter = 0.5_real_kind*(uface + cshift(uface,-1,1))
+            else
+                ucenter(1,:) = uface(1,:)
+                ucenter(nx,:) = uface(nx-1,:)
+                ucenter(2:nx-1,:) = 0.5_real_kind*(uface(1:nx-2,:) + uface(2:nx-1,:))
+            endif
+            vcenter(:,1) = vface(:,1)
+            vcenter(:,ny) = vface(:,ny-1)
+            vcenter(:,2:ny-1) = 0.5_real_kind*(vface(:,1:ny-2) + vface(:,2:ny-1))
+        end subroutine face_pair_to_centers
+
+        subroutine corner_to_centers(corner, center)
+            real(real_kind), intent(in) :: corner(:,:)
+            real(real_kind), intent(out) :: center(:,:)
+            integer :: nx, ny
+            nx = size(center,1); ny = size(center,2)
+            center = 0.0_real_kind
+            if (config%domain_type == 'global') then
+                center(:,2:ny-1) = 0.25_real_kind * &
+                    (corner(:,1:ny-2) + corner(:,2:ny-1) + &
+                     cshift(corner(:,1:ny-2),-1,1) + cshift(corner(:,2:ny-1),-1,1))
+            else
+                center(2:nx-1,2:ny-1) = 0.25_real_kind * &
+                    (corner(1:nx-2,1:ny-2) + corner(2:nx-1,1:ny-2) + &
+                     corner(1:nx-2,2:ny-1) + corner(2:nx-1,2:ny-1))
+            endif
+        end subroutine corner_to_centers
+    end subroutine convert_c_to_a_fields
 
     subroutine writeUnfiltHelmHoltzDeompFields(fullfilename, x_dimname, y_dimname, z_dimname, time_dimname)
         ! Write unfiltered Helmholtz potentials and their metadata.
@@ -1280,7 +1401,7 @@ module read_write
 
         ncerr = nf90_put_att(file_id, nf90_global, 'discretization', trim(config%discretization))
         if (ncerr /= nf90_noerr) call handle_err(ncerr, 'writing Helmholtz discretization')
-        ncerr = nf90_put_att(file_id,nf90_global,'input_grid','A')
+        ncerr = nf90_put_att(file_id,nf90_global,'input_grid',trim(config%grid_type))
         if (ncerr /= nf90_noerr) call handle_err(ncerr,'writing input grid')
         ncerr = nf90_put_att(file_id,nf90_global,'output_grid','A')
         if (ncerr /= nf90_noerr) call handle_err(ncerr,'writing output grid')
@@ -1498,7 +1619,7 @@ module read_write
             real(real_kind), intent(out) :: field(:,:)
             logical, intent(in) :: stream
             integer, intent(in) :: record(:)
-            integer :: id,m,n,rc
+            integer :: id,m,n,rc,dims(4),mx,my,offset
             real(real_kind), allocatable :: values(:,:)
             m=nxu; n=nyu
             if (stream.and.config%output_grid=='C') then
@@ -1508,7 +1629,19 @@ module read_write
             allocate(values(m,n))
             rc=nf90_inq_varid(file_id,trim(name),id)
             if (rc/=nf90_noerr) call handle_err(rc,'finding '//name)
-            rc=nf90_get_var(file_id,id,values,start=[1,1,record])
+            offset=0
+            if (stream.and.config%output_grid=='C') then
+                rc=nf90_inquire_variable(file_id,id,dimids=dims)
+                if (rc==nf90_noerr) rc=nf90_inquire_dimension(file_id,dims(1),len=mx)
+                if (rc==nf90_noerr) rc=nf90_inquire_dimension(file_id,dims(2),len=my)
+                if (rc/=nf90_noerr) call handle_err(rc,'reading corner dimensions')
+                if (mx==nxu+1.and.my==nyu+1) then
+                    offset=1
+                else if (mx/=m.or.my/=n) then
+                    error stop 'Unexpected streamfunction dimensions'
+                endif
+            endif
+            rc=nf90_get_var(file_id,id,values,start=[1+offset,1+offset,record])
             if (rc/=nf90_noerr) call handle_err(rc,'reading '//name)
             if (latitude_reversed) call reverse_y(values)
             where (values==nf90_fill_double) values=0

@@ -8,7 +8,7 @@ and velocity potentials on a sphere.
 The production executable uses MPI and PETSc. The default solver is
 conjugate gradient with geometric multigrid (CG + GMG). The production
 examples support conservative centered A → A and conservative staggered
-A → C and C → C solves. The analytical Make target exercises all three
+A → C, C → A and C → C solves. The analytical Make target exercises all four
 without regularization at a relative solver tolerance of 1e-12. The independent standalone reference uses CG/GAMG.
 
 Quick start on Kumo (WHOI)
@@ -29,10 +29,11 @@ For Conda setup, see :doc:`Running`.
    make -j6 MKMF_TEMPLATE=config/mkmf/kumo-whoi-intel.mk
    make interpolation-test MKMF_TEMPLATE=config/mkmf/kumo-whoi-intel.mk
    export OMP_NUM_THREADS=1 OMP_PROC_BIND=close OMP_PLACES=cores MKL_NUM_THREADS=1
-   MPI_NPROCS=2 make analytical-full-sphere-test
+   export MPIEXEC_PATH="$(command -v mpirun)"
+   MPI_NPROCS=4 make analytical-full-sphere-test
 
 The Kumo template builds ``build/FlowSieve_Fortran/FlowSieve_Fortran`` with
-``mpiifx``. The six build jobs are independent of the two MPI ranks used to
+``mpiifx``. The six build jobs are independent of the four MPI ranks used to
 check the generated 256 × 128 wind field. To run a larger case on all
 18 physical cores, use:
 
@@ -43,8 +44,9 @@ check the generated 256 × 128 wind field. To run a larger case on all
 Next steps
 ----------
 
-* For global ERA5 winds or regional ROMS currents, see :doc:`Running`.
-  Both cases need local NetCDF input files.
+* See :doc:`Running` for all 13 production configurations on four MPI ranks.
+  ERA5, ROMS and MOM6 need local NetCDF input files. The standalone
+  reference is a separate test.
 * For your own grid, variables, land mask and solver settings, see
   :doc:`Configuration`.
 * For the equations, V-cycle and MPI workflow, see :doc:`About-this-code`.

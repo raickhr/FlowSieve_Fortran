@@ -21,7 +21,7 @@ commands below start there and use Bash.
 | Fortran compiler and MPI | Use an MPI Fortran wrapper for both compilation and linking. The launcher must use the same MPI installation. |
 | NetCDF-Fortran | `nf-config --fflags` must locate `netcdf.mod`; `nf-config --flibs` must supply the link libraries. NetCDF-C alone is insufficient. |
 | PETSc | Use a real, double-precision, Fortran-enabled build compatible with the compiler and MPI. The templates expect `include/` and `lib/` under `PETSC_DIR`. |
-| Test tools only | Python packages in `tests/requirements.txt`, Conda for the production launchers and `ncdump` for ERA5 and ROMS. The executable itself does not require Python. |
+| Production tests only | Bash, Conda, `ncdump` and the packages in `tests/requirements.txt` (including Jupyter notebook execution). The MPI executable itself does not require Python. |
 
 ## 2. Choose one compiler environment
 
@@ -86,8 +86,20 @@ override both commands with `FC=mpiifort LD=mpiifort`. Avoid selecting
 
 ### macOS with Homebrew
 
-Use the GNU Fortran/Open MPI template. Its default prefix is
-`/opt/homebrew`. For other prefixes, pass the installed locations explicitly:
+Use the GNU Fortran/Open MPI template. With the dependencies installed
+under the default Apple Silicon prefix, build and check the same toolchain:
+
+```bash
+export PATH="/opt/homebrew/bin:$PATH"
+export MPIEXEC_PATH=/opt/homebrew/bin/mpirun
+command -v mpifort nf-config nc-config
+make -j4 MKMF_TEMPLATE=config/mkmf/flowsieve-macos.mk
+make interpolation-test MKMF_TEMPLATE=config/mkmf/flowsieve-macos.mk
+```
+
+For other prefixes, put the matching MPI wrappers on `PATH`, set
+`MPIEXEC_PATH` to that installation's `mpirun`, and pass the installed
+locations explicitly:
 
 ```bash
 make -j4 MKMF_TEMPLATE=config/mkmf/flowsieve-macos.mk \
@@ -97,6 +109,9 @@ make -j4 MKMF_TEMPLATE=config/mkmf/flowsieve-macos.mk \
 ```
 
 ## 3. Check the build
+
+Verify the executable exists, then run the interpolation check if you
+have not already done so. The template below is the **Kumo** example:
 
 ```bash
 test -x build/FlowSieve_Fortran/FlowSieve_Fortran
@@ -114,8 +129,12 @@ make interpolation-test MKMF_TEMPLATE=config/mkmf/kumo-whoi-intel.mk \
   FFLAGS="-O0 -g -check bounds -fpe0 -traceback"
 ```
 
-For an MPI end-to-end check, follow the [run guide](Running.md).
-`make -j6` runs up to six build jobs; it does not choose the number of ranks.
+For an MPI end-to-end check, [prepare the runtime](Running.md#prepare-the-runtime)
+and run `MPI_NPROCS=4 make analytical-full-sphere-test`. This uses the
+production executable with generated data, not the standalone program.
+To include ERA5, ROMS and MOM6, follow the
+[four-rank production workflow](Running.md#run-all-production-cases-with-four-mpi-ranks).
+The Make option `-j4` controls build jobs, not MPI ranks.
 
 ## Build directories and rebuilding
 

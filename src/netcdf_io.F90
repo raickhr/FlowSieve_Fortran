@@ -207,7 +207,7 @@ module netcdf_io
         character(*), intent(in) :: name,component
         character(*), intent(out) :: units,long_name
         real(real_kind), intent(out) :: values(:,:)
-        integer :: rc,id,m,n,dims(4),nd,shape_in(4),k
+        integer :: rc,id,m,n,ox,oy,dims(4),nd,shape_in(4),k,xy(2),tdim
         real(real_kind), allocatable :: buf(:,:)
         rc=nf90_inq_varid(fileid,name,id)
         if (rc/=nf90_noerr) call handle_err(rc,'finding '//name)
@@ -227,17 +227,28 @@ module netcdf_io
             rc=nf90_inquire_dimension(fileid,dims(k),len=shape_in(k))
             if (rc/=nf90_noerr) call handle_err(rc,'reading shape of '//name)
         end do
-        allocate(buf(m,n))
-        if (all(shape_in(:2)==[m,n])) then
-            if (present(level)) then
-                rc=nf90_get_var(fileid,id,buf,start=[1,1,level,time_index],count=[m,n,1,1])
-            else
-                rc=nf90_get_var(fileid,id,buf,start=[1,1,time_index],count=[m,n,1])
-            endif
-        else if (nd==3.and.all(shape_in(2:3)==[m,n])) then
-            rc=nf90_get_var(fileid,id,buf,start=[time_index,1,1],count=[1,m,n])
-        else
+        ! MOM6 has nx+1 U and ny+1 V faces. Keep just the solver faces:
+        ! skip the west seam copy on a periodic grid, both ends otherwise.
+        ! Older compact files already contain exactly m by n values.
+        rc=nf90_inq_dimid(fileid,trim(config%timevar_name),tdim)
+        if (rc/=nf90_noerr) call handle_err(rc,'finding time dimension of '//name)
+        xy=shape_in(:2)
+        if (nd==3.and.dims(1)==tdim) xy=shape_in(2:3)
+        ox=1; oy=1
+        if (component=='u'.and.all(xy==[nxu+1,nyu])) then
+            ox=2
+        else if (component=='v'.and.all(xy==[nxu,nyu+1])) then
+            oy=2
+        else if (any(xy/=[m,n])) then
             error stop 'Unexpected C-grid component dimensions'
+        endif
+        allocate(buf(m,n))
+        if (present(level)) then
+            rc=nf90_get_var(fileid,id,buf,start=[ox,oy,level,time_index],count=[m,n,1,1])
+        else if (dims(3)==tdim) then
+            rc=nf90_get_var(fileid,id,buf,start=[ox,oy,time_index],count=[m,n,1])
+        else
+            rc=nf90_get_var(fileid,id,buf,start=[time_index,ox,oy],count=[1,m,n])
         endif
         if (rc/=nf90_noerr) call handle_err(rc,'reading '//name)
         values=0

@@ -1,0 +1,92 @@
+! Regional MOM6 surface currents on a native C-grid.
+&paths
+InputPath = '../INPUT/AtoA'
+OutputPath = './OUTPUT'
+/
+
+&grid
+grid_type = 'A'
+domain_type = 'regional'
+coordinate_units = 'degrees'
+longitude_name = 'xh'
+latitude_name = 'yh'
+/
+
+&fieldCounts
+num_of_files_to_read = 1
+num_of_scalar2D_fields_to_read = 0
+num_of_scalar3D_fields_to_read = 0
+num_of_vector2D_fields_to_read = 1
+num_of_vector3D_fields_to_read = 0
+/
+
+&coordinates
+timevar_name = 'time'
+vertdim_name = 'level'
+vertical_axis_type = 'none'
+/
+
+&operations
+do_land_fill = .true.
+do_helmholtz = .true.
+do_filtering = .false.
+verbose = .true.
+/
+
+&solver
+output_grid = 'A'
+solver_type    = 'mg'         ! CG with geometric multigrid V-cycles.
+ncoarse_levels = 4            ! Includes the original grid (factor 1).
+max_iterations = 20000        ! Outer CG iteration limit.
+abs_tol        = 1d-15
+rel_tol        = 1d-12        ! Normal-system tolerance, not the wind error.
+div_tol        = 1d8          ! PETSc growth threshold, not physical divergence.
+regularization = 0d0
+/
+
+&runtime
+nfilter = 1
+num_iti_laplace_smooth = 10
+/
+
+&fileList
+list_filenames = 'MOM6_ocean_out_test.nc'
+/
+
+&scalar2DList
+/
+
+&scalar3DList
+/
+&vector2DList
+list_vector2DX_fieldsNames = 'SSU'
+list_vector2DY_fieldsNames = 'SSV'
+vector2DX_xcoord_names = 'xh'
+vector2DX_ycoord_names = 'yh'
+vector2DY_xcoord_names = 'xh'
+vector2DY_ycoord_names = 'yh'
+/
+
+&vector3DList
+/
+
+&coarseFactorList
+list_coarse_factor_levels = 8, 4, 2, 1
+/
+
+&filterLenList
+list_filterLength = 1
+/
+
+! Extend velocities before solving; retain the original land mask on output.
+! Use 'harmonic' for a smooth extension initialized from the same zero seed.
+&fillList
+vector2DX_fill_method = 'constant'
+vector2DX_fill_value = 0d0
+vector2DY_fill_method = 'constant'
+vector2DY_fill_value = 0d0
+vector3DX_fill_method = 'constant'
+vector3DX_fill_value = 0d0
+vector3DY_fill_method = 'constant'
+vector3DY_fill_value = 0d0
+/

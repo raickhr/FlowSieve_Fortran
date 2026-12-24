@@ -32,10 +32,10 @@ endif
 interpolation-test:
 	mkdir -p build/tests/interpolation
 	cd build/tests/interpolation && $(FC) $(FFLAGS) ../../../src/kinds.F90 ../../../src/interpolation.F90 \
-	    ../../../tests/helmholtz_interpolation.F90 -o test_interpolation && ./test_interpolation
+	    ../../../tests/unit_tests/helmholtz_interpolation.F90 -o test_interpolation && ./test_interpolation
 
 cgrid-test:
-	./tests/analytical_vel_Helmholtz_decomp_test/standalone/run_test.sh
+	./tests/Analytical/Standalone/run_scripts/run_test.sh
 
 analytical-full-sphere-test:
-	./tests/analytical_vel_Helmholtz_decomp_test/production/run_test.sh $(if $(GRID_TYPE),,--all)
+	./tests/Analytical/Production/run_scripts/run_test.sh $(if $(GRID_TYPE),,--all)

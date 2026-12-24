@@ -5,7 +5,8 @@ build/tests/
 **/__pycache__/
 tests/**/analytical_full_sphere_helmholtz_test
 tests/**/cgrid_helmholtz_test
-tests/**/plots/
+tests/**/plots/*
+!tests/**/OUTPUT/plots/.gitkeep
 
 .vscode/
 **/*.nc
@@ -20,3 +21,7 @@ tests/**/flowsieve*.out
 tests/**/plots_*/
 tests/**/diagnostics.txt
 tests/**/OUTPUT/*.ncdump.txt
+tests/**/OUTPUT/run.out
+tests/**/OUTPUT/diangnostic.txt
+tests/**/Diagnostic.txt
+!tests/**/Diagnostic.ipynb

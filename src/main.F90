@@ -127,6 +127,11 @@ program main
                     call helmholtz_filename()
                     if (config%output_grid == 'C') then
                         call write_fv_cgrid(trim(config%OutputPath)//'/'//trim(writefilename))
+                    else if (config%grid_type == 'C') then
+                        call convert_c_to_a_fields()
+                        call writeUnfiltHelmHoltzDeompFields(trim(config%OutputPath)//'/'//writefilename, &
+                            trim(config%x_dim_name), trim(config%y_dim_name), &
+                            trim(config%vertdim_name), trim(config%timevar_name))
                     else
                         ! Write in input order, then restore ascending latitude for filtering.
                         if (latitude_reversed) call reverse_helmholtz_output_latitude()

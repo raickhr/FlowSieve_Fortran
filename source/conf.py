@@ -13,6 +13,9 @@ extensions = [
     'myst_parser',
 ]
 
+# Resolve Markdown links to sections in other guides as well as on GitHub.
+myst_heading_anchors = 3
+
 exclude_patterns = []
 
 # Support both reStructuredText and Markdown files

@@ -1,0 +1,8 @@
+! Standalone fixture parameters. Environment variables override these defaults.
+&fixture
+nx = 256
+ny = 128
+m = 3
+n = 5
+tolerance = 1.0e-6
+/

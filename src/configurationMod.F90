@@ -275,8 +275,10 @@ module configurationMod
                 self%discretization = 'a_to_c'
             case ('CC')
                 self%discretization = 'native_c'
+            case ('CA')
+                self%discretization = 'c_to_a'
             case default
-                error stop 'Supported grid_type/output_grid pairs: A/A, A/C, C/C'
+                error stop 'Supported grid_type/output_grid pairs: A/A, A/C, C/A, C/C'
             end select
             write(*,'(A50,A)') 'discretization :', trim(self%discretization)
             write(*,'(A50,A)') 'output_grid :', trim(output_grid)

@@ -1,0 +1,90 @@
+&paths
+! Analytical full-sphere production test paths.
+InputPath  = '../INPUT/AtoA'
+OutputPath = './OUTPUT'
+/
+
+&grid
+grid_type = 'A'
+domain_type      = 'global'     ! Periodic longitude; full sphere.
+coordinate_units = 'degrees'
+longitude_name   = 'lon_rho'
+latitude_name    = 'lat_rho'
+/
+
+&fieldCounts
+num_of_files_to_read           = 1
+num_of_scalar2D_fields_to_read = 0
+num_of_scalar3D_fields_to_read = 0
+num_of_vector2D_fields_to_read = 1
+num_of_vector3D_fields_to_read = 0
+/
+
+&coordinates
+timevar_name       = 'ocean_time'
+vertdim_name       = 'level'     ! Output placeholder for 2-D fields.
+vertical_axis_type = 'none'
+/
+
+&operations
+do_land_fill = .false.
+do_helmholtz = .true.
+do_filtering = .false.
+verbose      = .true.
+/
+
+&solver
+output_grid = 'A'
+solver_type    = 'mg'         ! CG with geometric multigrid V-cycles.
+ncoarse_levels = 3            ! Includes the original grid (factor 1).
+max_iterations = 20000        ! Outer CG iteration limit.
+abs_tol        = 1d-15
+rel_tol        = 1d-12        ! Normal-system tolerance, not the wind error.
+div_tol        = 1d8          ! PETSc growth threshold, not physical divergence.
+regularization = 0d0
+/
+
+&runtime
+nfilter               = 1         ! Placeholder length below; filtering is off.
+num_iti_laplace_smooth = 10       ! Unused when land fill is disabled.
+/
+
+&fileList
+list_filenames = 'analytical_test.nc'
+/
+
+&scalar2DList
+/
+
+&scalar3DList
+/
+
+&vector2DList
+! Vector components are paired by position: u_eastward <-> v_northward.
+list_vector2DX_fieldsNames = 'u_eastward'
+list_vector2DY_fieldsNames = 'v_northward'
+vector2DX_xcoord_names = 'lon_rho'
+vector2DX_ycoord_names = 'lat_rho'
+vector2DX_zcoord_names = ''
+vector2DY_xcoord_names = 'lon_rho'
+vector2DY_ycoord_names = 'lat_rho'
+vector2DY_zcoord_names = ''
+/
+
+&vector3DList
+/
+
+&coarseFactorList
+list_coarse_factor_levels = 4, 2, 1      ! Coarse-to-fine hierarchy.
+/
+
+&filterLenList
+list_filterLength = 1                   ! km; ignored by this decomposition-only test.
+/
+
+&fillList
+vector2DX_fill_method = 'constant'      ! Unused because land fill is disabled.
+vector2DX_fill_value = 0.0
+vector2DY_fill_method = 'constant'      ! Unused because land fill is disabled.
+vector2DY_fill_value = 0.0
+/

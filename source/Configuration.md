@@ -8,10 +8,11 @@ Start with the closest working file:
 
 | Case | Namelist relative to the repository root |
 | --- | --- |
-| Global collocated 10 m winds, native A-grid CG + GMG | `tests/ERA5_U10_helmholtz_decomp_test/flowsieve.in` |
-| Global analytical winds, three grid pairs with CG + GMG | `tests/analytical_vel_Helmholtz_decomp_test/production/flowsieve.in` |
-| Regional ROMS RHO-point currents, native A-grid, zero extension and masked output | `tests/ROMS_Agrid_test/flowsieve.in` |
-| Mixed scalar and vector list syntax, not a bundled regional case | `tests/flowsieve.in` |
+| Global collocated 10 m winds, native A-grid CG + GMG | `tests/ERA5_test/AtoA/flowsieve.in` |
+| Global analytical winds, four grid pairs with CG + GMG | `tests/Analytical/Production/AtoA/flowsieve.in` |
+| Regional ROMS RHO-point currents, native A-grid, zero extension and masked output | `tests/ROMS_test/AtoA/flowsieve.in` |
+| Native MOM6 face currents | `tests/MOM6_test/CtoC/flowsieve.in` |
+| Mixed scalar and vector list syntax, not a bundled regional case | `source/examples/mixed_fields/flowsieve.in` |
 
 ## How the file is read
 
@@ -36,14 +37,15 @@ Start with the closest working file:
 | `OutputPath` | set | Directory for new files and, when reusing potentials, existing decomposition files. Create it before a direct run. |
 
 Relative paths use the process working directory. The launchers change
-into the selected mode directory. The analytical, ERA5 and ROMS production
-launchers use case-sensitive `INPUT` and `OUTPUT` directories.
+into the selected mode directory. All four production cases use a shared
+`../INPUT/` directory, sometimes with a mode subdirectory for generated
+files, and a separate `./OUTPUT/` per mode. Directory names are case-sensitive.
 
 ## 2. `&grid`
 
 | String | Default | Meaning |
 | --- | --- | --- |
-| `grid_type` | `'auto'` | `'A'` for collocated components, `'C'` for staggered faces. Only explicit `'C'` takes the C-grid path. `'auto'` currently follows the A-grid path, not dimension-based detection. |
+| `grid_type` | `'auto'` | Input layout: `'A'` for collocated components or `'C'` for staggered faces. `'auto'` defaults to A, not dimension-based detection. |
 | `domain_type` | `'regional'` | `'global'` selects periodic longitude and full-sphere pole handling. See limitations below. |
 | `coordinate_units` | `'degrees'` | `'degrees'` or `'radians'` for both horizontal axes. Set this to match the numbers in the file; internal angles are radians. |
 | `longitude_name`, `latitude_name` | `'longitude'`, `'latitude'` | NetCDF coordinate **variable** names for the computational grid. The first vector can override these. |
@@ -53,12 +55,13 @@ launchers use case-sensitive `INPUT` and `OUTPUT` directories.
 The reader accepts 1-D axes or 2-D coordinate arrays. This does not make
 the solver a general curvilinear solver. The global Helmholtz matrix assumes
 a regular latitude–longitude globe, with periodic longitude and two pole
-rows. Do not duplicate the seam longitude. The reader normalizes descending
+rows. Do not duplicate the seam in the center longitudes. The reader normalizes descending
 latitude for the solve and restores input order for decomposition output.
 
 **Regional and coastal limits:** use `domain_type='regional'`
 and `solver_type='cg_gamg'`, `'mg'` or `'lsqr'` on a regular, nonpolar
-longitude–latitude patch. Regional C input can supply a center `wet_mask` (otherwise all centers are active). For A input, all horizontal
+longitude–latitude patch. Regional C input can supply a center `wet_mask`;
+otherwise the reader infers wet centers from valid adjacent faces. For A input, all horizontal
 velocity components, records and depths must share one wet mask. The
 first X component defines it from `_FillValue`, nonfinite values and
 magnitudes above `1d20`; zero speed alone is not land. See
@@ -120,8 +123,9 @@ entry: it is now derived output metadata, not a separate switch.
 | A | A | Centered conservative FD, no interpolation | `centered_a` |
 | A | C | Interpolate once to faces, then conservative C-grid solve | `a_to_c` |
 | C | C | Conservative solve on the input faces | `native_c` |
+| C | A | Solve on native faces, then convert the result to centers | `c_to_a` |
 
-C → A and simultaneous A and C output are rejected. See the
+Each run writes one output grid. See the
 [operator equations](About-this-code.md#helmholtz-solvers-and-differentiation-operators).
 
 | Variable | Type / default | Meaning |
@@ -131,7 +135,7 @@ C → A and simultaneous A and C output are rejected. See the
 | `abs_tol` | real, set | Absolute convergence tolerance passed to PETSc. |
 | `rel_tol` | real, set | Relative solver tolerance. It is not the relative reconstruction error of the wind. |
 | `div_tol` | real, set | Read for compatibility. The current solve sets PETSc's residual-growth threshold to `1d8` instead. This is unrelated to physical divergence. |
-| `output_grid` | string, `'auto'` | Defaults to input. Set `'A'` or `'C'` for A input; C input requires C output. The grid pair selects the operator. |
+| `output_grid` | string, `'auto'` | Defaults to input. Only A → A uses the centered operator; all other pairs solve on C faces. |
 | `solver_type` | string, `'mg'` | `'lsqr'` solves a row-scaled rectangular problem. `'cg_gamg'` solves normal equations using CG with GAMG preconditioning. `'mg'` uses CG with geometric V-cycles on the normal equations of the LSQR operator. |
 | `regularization` | real, `0d0` | Zero disables the penalty. Positive λ adds a diagonal shift λ to the CG normal matrix, or rows scaled by √λ with zero targets for LSQR. |
 | `pole_constraint_weight` | real, `1d0` | Positive weight for the two global C-grid gauge rows; polar potential equality is exact. |
@@ -141,7 +145,7 @@ C → A and simultaneous A and C output are rejected. See the
 Omitting `solver_type` selects CG with geometric multigrid (`'mg'`), which
 requires at least two levels. For a single level, explicitly select
 `'lsqr'` or `'cg_gamg'`. The production examples use `rel_tol=1d-12` and
-`regularization=0d0`. The three production launchers support A → A, A → C and C → C. To compare solvers,
+`regularization=0d0`. The analytical launcher supports all four grid pairs. ERA5 and ROMS omit C → A; MOM6 omits A → C. To compare solvers,
 change only `solver_type`, keep the same hierarchy and inspect the physical
 diagnostics as well as PETSc convergence. All linear solvers use the same physical row weights. For the numerical details see [Program workflow](About-this-code.md).
 
@@ -239,6 +243,6 @@ land points use the NetCDF missing value, not the interpolation value.
 The example below is included directly from the production test so the
 documented settings follow the executable input.
 
-```{literalinclude} ../tests/ERA5_U10_helmholtz_decomp_test/flowsieve.in
+```{literalinclude} ../tests/ERA5_test/AtoA/flowsieve.in
 :language: fortran
 ```

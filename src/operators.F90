@@ -12,7 +12,9 @@ module operators
     contains
 
     logical function collocated_a()
-        collocated_a = config%output_grid == 'A'
+        ! A -> C transfers the RHS to faces before solving. C -> A transfers
+        ! the result back to centers only after the staggered solve.
+        collocated_a = config%grid_type == 'A' .and. config%output_grid == 'A'
     end function
 
     pure subroutine potential_derivative(k,n,step,wrap,index,weight)
