@@ -1,6 +1,8 @@
 FlowSieve Fortran
 =================
 
+`View the repository on GitHub <https://github.com/raickhr/FlowSieve_Fortran>`_
+
 FlowSieve reads geophysical fields from NetCDF, decomposes horizontal
 velocities into curl-free and divergence-free parts, and can filter scalars
 and velocity potentials on a sphere.
@@ -63,3 +65,9 @@ Next steps
    About-this-code
    About-Coarse-Graining
    Tutorials
+
+.. toctree::
+   :hidden:
+   :caption: Project
+
+   GitHub repository <https://github.com/raickhr/FlowSieve_Fortran>

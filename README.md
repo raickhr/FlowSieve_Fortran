@@ -1,5 +1,9 @@
 # FlowSieve Fortran
 
+[Documentation](https://newcoarsegraining.readthedocs.io/en/latest/) ·
+[Solver equations](https://newcoarsegraining.readthedocs.io/en/latest/About-this-code.html#helmholtz-solvers-and-differentiation-operators) ·
+[Namelist reference](https://newcoarsegraining.readthedocs.io/en/latest/Configuration.html)
+
 FlowSieve Fortran is a parallel tool for analyzing ocean currents and
 atmospheric winds on global or regional latitude–longitude grids. It reads
 horizontal velocities from NetCDF files and uses a Helmholtz decomposition
@@ -21,8 +25,9 @@ locations. The reader also accepts older files containing only the computational
 ## Build and run
 
 Clone with `--recurse-submodules` to include the build tools. Follow the
-[build guide](source/Building-this-code.md) for the compiler, MPI, NetCDF-Fortran
-and PETSc setup, then [prepare the test environment](source/Running.md#prepare-the-runtime).
+[build guide](https://newcoarsegraining.readthedocs.io/en/latest/Building-this-code.html)
+for the compiler, MPI, NetCDF-Fortran and PETSc setup, then
+[prepare the test environment](https://newcoarsegraining.readthedocs.io/en/latest/Running.html#prepare-the-runtime).
 For example, on macOS with Homebrew under `/opt/homebrew`, from the repository root:
 
 ```bash
@@ -34,8 +39,7 @@ MPIEXEC_PATH=/opt/homebrew/bin/mpirun MPI_NPROCS=4 make analytical-full-sphere-t
 
 The analytical test generates its own inputs. To run **all 13 production
 configurations** without the standalone reference, see the
-[four-rank instructions](source/Running.md#run-all-production-cases-with-four-mpi-ranks).
-ERA5, ROMS and MOM6 require local NetCDF files. The [test guide](tests/README.md)
-lists the modes and output paths. See the
-[FlowSieve documentation](https://newcoarsegraining.readthedocs.io/en/latest/)
-for solver equations and configuration options.
+[four-rank instructions](https://newcoarsegraining.readthedocs.io/en/latest/Running.html#run-all-production-cases-with-four-mpi-ranks).
+ERA5, ROMS and MOM6 require local NetCDF files. The run guide explains
+[where to find the reports](https://newcoarsegraining.readthedocs.io/en/latest/Running.html#notebook-reports-and-local-files)
+and [how to interpret the diagnostics](https://newcoarsegraining.readthedocs.io/en/latest/Running.html#interpret-the-diagnostics).
