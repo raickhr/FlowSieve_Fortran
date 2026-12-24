@@ -150,6 +150,15 @@ def velocity_maps(path, heading, components, *, limits=None):
     _maps(path, heading, panels, 3, "m/s")
 
 
+def component_maps(path, heading, components):
+    """Plot each velocity contribution on its own grid and signed color scale."""
+    panels = []
+    for name, (x, y, rotational, potential) in zip(("u", "v"), components):
+        for label, field in (("Divergence-free", rotational), ("Curl-free", potential)):
+            panels.append((f"{label} {name}", x, y, field, _percentile_limit(field)))
+    _maps(path, heading, panels, 2, "m/s")
+
+
 def derivative_maps(path, heading, components, *, limits=None):
     """Use independent symmetric 2nd--98th percentile ranges for physics/residuals."""
     panels = []

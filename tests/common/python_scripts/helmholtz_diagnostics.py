@@ -264,6 +264,7 @@ def diagnose_velocity(x, y, target, div_free, curl_free, *, staggered, periodic,
 
     metrics = {}
     velocity_panels = []
+    component_panels = []
     for i, (name, xx, yy, weights) in enumerate((("u", xu, y, wu), ("v", x, yv, wv))):
         original = target[i]
         reconstructed = div_free[i] + curl_free[i]
@@ -273,6 +274,7 @@ def diagnose_velocity(x, y, target, div_free, curl_free, *, staggered, periodic,
         metrics[name + "_difference_max_m_s"] = peak
         metrics[name + "_reconstruction_relative_l2"] = rms / max(reference, 1e-30)
         rows = slice(1, -1) if periodic and (not staggered or i == 0) else slice(None)
+        component_panels.append((xx, yy[rows], div_free[i][rows], curl_free[i][rows]))
         velocity_panels.append((xx, yy[rows], original[rows], reconstructed[rows], rms))
 
     metrics["peak_velocity_component_m_s"] = max(np.nanmax(np.abs(a)) for a in target)
@@ -337,11 +339,12 @@ def diagnose_velocity(x, y, target, div_free, curl_free, *, staggered, periodic,
         print_summary_table(heading, [(prefix.rstrip("."), metrics)])
 
     if plot_dir:
-        from diagnostic_plots import derivative_maps, velocity_maps
+        from diagnostic_plots import component_maps, derivative_maps, velocity_maps
 
         stem = tag + "_" if tag else ""
         velocity_maps(plot_dir / f"{stem}velocity_reconstruction.png", heading, velocity_panels,
                       limits=limits)
+        component_maps(plot_dir / f"{stem}helmholtz_components.png", heading, component_panels)
         xc = x if periodic else x[1:-1]
         yc = y[2:-2] if periodic and not staggered else y[1:-1]
         xq, yq = (xu, yv) if staggered else (xc, yc)

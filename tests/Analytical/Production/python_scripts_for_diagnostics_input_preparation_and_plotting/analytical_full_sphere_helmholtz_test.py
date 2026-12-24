@@ -25,7 +25,7 @@ from netCDF4 import Dataset
 
 # These entry points also run by absolute path from isolated case directories.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "common/python_scripts"))
-from diagnostic_plots import case_heading, derivative_maps, velocity_maps
+from diagnostic_plots import case_heading, component_maps, derivative_maps, velocity_maps
 from helmholtz_diagnostics import (
     RADIUS as EARTH_RADIUS, centered_derivatives, diagnose_velocity, face_derivatives,
     face_axis, print_summary_table, solver_faces, weighted_stats, _table_groups,
@@ -460,6 +460,10 @@ def _check_split(lon, lat, u, v, parts, layout, plot_dir, tolerance):
         velocity_maps(plot_dir / f"{prefix}velocity_reconstruction.png", heading, [
             (ux, uy, u0.T, ru.T, metrics[prefix + "u_difference_rms_m_s"]),
             (vx, vy, v0.T, rv.T, metrics[prefix + "v_difference_rms_m_s"]),
+        ])
+        component_maps(plot_dir / f"{prefix}helmholtz_components.png", heading, [
+            (ux, uy, du[u_index].T, cu[u_index].T),
+            (vx, vy, dv[v_index].T, cv[v_index].T),
         ])
         derivative_maps(plot_dir / f"{prefix}decomposed_field_diagnostics.png", heading, [
             (dx, dy, original_div.T, div.T, div_rms),

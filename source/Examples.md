@@ -5,7 +5,7 @@ curl-free and divergence-free velocities recover the velocity supplied to
 the solver? ERA5 compares velocities at cell centers. GLORYS compares
 velocities on cell faces, before any interpolation back to centers.
 
-In the velocity maps, read each row from left to right: input, reconstruction,
+In the reconstruction maps, read each row from left to right: input, reconstruction,
 then error. The error panels have their own color bars. A strong color there
 can represent a difference of less than a trillionth of a meter per second.
 Select a figure to enlarge it.
@@ -20,6 +20,21 @@ The A → A test uses the original eastward and northward winds on a
 :alt: ERA5 eastward and northward winds, reconstructed winds and errors
 :width: 100%
 ```
+
+### Wind components
+
+The left column shows the divergence-free wind and the right column shows
+the curl-free wind. Add the two panels in each row point by point to recover
+the reconstructed eastward **u** (top) or northward **v** (bottom) wind.
+Each panel has its own scale in m/s so that weaker features remain visible.
+Compare the color bars, not color intensity alone, to judge magnitude.
+
+```{image} figures/ERA5_AtoA_helmholtz_components.jpg
+:alt: ERA5 divergence-free and curl-free eastward and northward wind velocities at cell centers
+:width: 100%
+```
+
+### Divergence and curl checks
 
 The left column shows the original divergence and curl. The right column
 tests the split with the same conservative centered differences used by
@@ -43,6 +58,20 @@ measure reconstruction, not the accuracy of the interpolation.
 :alt: GLORYS surface currents on wet faces, reconstructed currents and errors
 :width: 100%
 ```
+
+### Current components
+
+The same four panels now show velocities at staggered locations: **u** on
+east–west velocity faces and **v** on north–south velocity faces. Both
+parts use the same wet-face mask. Their sum on each face gives the
+reconstructed current, not the original cell-center observation.
+
+```{image} figures/GLORYS_AtoC_helmholtz_components.jpg
+:alt: GLORYS divergence-free and curl-free eastward and northward surface currents on wet faces
+:width: 100%
+```
+
+### Face-based checks
 
 Here the matched check uses finite-volume fluxes and circulation.
 The RMS divergence of the divergence-free current was 1.04 × 10⁻¹⁹ s⁻¹

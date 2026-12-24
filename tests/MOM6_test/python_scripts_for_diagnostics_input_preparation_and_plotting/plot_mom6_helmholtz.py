@@ -8,7 +8,7 @@ import numpy as np
 from netCDF4 import Dataset
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "common/python_scripts"))
-from diagnostic_plots import _maps, _percentile_limit, case_heading
+from diagnostic_plots import case_heading
 from helmholtz_diagnostics import diagnose_velocity, face_axis, print_summary_table, solver_faces
 
 
@@ -71,21 +71,6 @@ def check_c_record(src, dst, plot_dir):
     metrics = diagnose_velocity(x, y, target, div_free, curl_free, staggered=True,
                                 periodic=False, heading=case_heading("MOM6 · surface currents", dst),
                                 plot_dir=plot_dir, limits=None)
-    if plot_dir:
-        # Keep the two Helmholtz contributions visible at their own scale. The
-        # reconstruction figure intentionally uses the common velocity limits;
-        # this figure prevents the weaker potential flow from disappearing.
-        xu, yv = x[:-1] + np.diff(x) / 2, (y[:-1] + y[1:]) / 2
-        panels = []
-        for i, (name, xx, yy) in enumerate((("u", xu, y), ("v", x, yv))):
-            for label, fields, limit in (
-                ("Divergence-free", div_free, _percentile_limit(div_free[i])),
-                ("Curl-free", curl_free, _percentile_limit(curl_free[i])),
-            ):
-                field = fields[i]
-                panels.append((f"{label} {name}", xx, yy, field, limit))
-        _maps(plot_dir / "helmholtz_components.png",
-              case_heading("MOM6 · Helmholtz components", dst), panels, 2, "m/s")
     if not metrics["reconstruction_relative_l2"] < 1e-8:
         raise ValueError("MOM6 velocity reconstruction failed")
     for component, derivative in (("divFree", "divergence"), ("curlFree", "curl")):

@@ -245,7 +245,8 @@ All three cases report the same area-weighted metrics in `OUTPUT/diangnostic.txt
 Compare the RMS velocity errors (m/s), divergence of the divergence-free
 component and curl of the curl-free component (s⁻¹). ERA5 has one wind pair.
 ROMS prefixes figure names with `barotropic` or `sigma`. Each pair gets a 2 × 3 velocity figure (input,
-reconstruction, error) and a 2 × 2 derivative figure (input divergence and
+reconstruction, error), a 2 × 2 component figure (divergence-free and
+curl-free velocities) and a 2 × 2 derivative figure (input divergence and
 curl alongside the corresponding residuals). See [Reading the figures](#reading-the-figures).
 
 ## MOM6 test: native regional C-grid currents
@@ -507,6 +508,12 @@ All maps use the zero-centered `cmocean.balance` palette. Blue is negative,
 red is positive and gray marks missing samples. Input and reconstructed
 velocities share a scale. Only colors saturate: RMS and maxima use the
 unclipped data.
+
+In `helmholtz_components.png`, the first row shows eastward velocity and
+the second northward velocity. The left column shows the divergence-free
+part and the right the curl-free part. Read each color bar separately:
+the two parts may differ substantially in magnitude. ROMS adds the
+`barotropic_` or `sigma_` prefix to the filename.
 
 The shared plotter sets symmetric limits from the larger absolute value
 of the 2nd and 98th percentiles. Errors and derivative residuals have
