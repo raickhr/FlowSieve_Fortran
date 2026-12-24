@@ -933,7 +933,8 @@ module read_write
         integer :: xd(2), yd(2), xid(2), yid(2), ids(8,num_vector2D_fields+num_vector3D_fields)
         integer :: first, last, stride
         real(real_kind) :: factor
-        real(real_kind), allocatable :: x(:), y(:), xq(:), yq(:), cu(:,:), cv(:,:), du(:,:), dv(:,:), work(:,:)
+        real(real_kind), allocatable :: x(:), y(:), xq(:), yq(:), cu(:,:), cv(:,:), du(:,:), dv(:,:)
+        real(real_kind), allocatable, target :: buffer(:)
         logical, allocatable :: wet(:,:), wet_u(:,:), wet_v(:,:), wet_psi(:,:)
         integer, allocatable :: mask(:,:)
         character(len=varname_len) :: xn(2), yn(2)
@@ -1002,7 +1003,7 @@ module read_write
         allocate(mask(nxu,nyu))
         mask = merge(1,0,wet(:,first:last:stride))
         call check(nf90_put_var(nc,maskid,mask))
-        allocate(cu(nu,nyu),du(nu,nyu),cv(nxu,nyu-1),dv(nxu,nyu-1),work(qnu,qnv))
+        allocate(cu(nu,nyu),du(nu,nyu),cv(nxu,nyu-1),dv(nxu,nyu-1),buffer(qnu*qnv))
         do k=1,num_vector2D_fields
             call write_pair(ids(:,k),phi2D_fields(:,:,k),psi2D_fields(:,:,k), &
                             vector2DX_fields(:,:,k),vector2DY_fields(:,:,k),[1])
@@ -1076,19 +1077,23 @@ module read_write
             real(real_kind), intent(in) :: values(:,:)
             logical, intent(in) :: valid(:,:),on_xq,on_yq
             integer :: i,j,m,n,ox,oy
+            real(real_kind), contiguous, pointer :: work(:,:)
             ox=merge(1,0,on_xq)
             oy=merge(1,0,on_yq)
             m=nxu+ox
             n=nyu+oy
+            ! Use the actual row width so NetCDF never needs a stack copy
+            ! of a noncontiguous slice when m is smaller than qnu.
+            work(1:m,1:n) => buffer(1:m*n)
             ! Exterior faces are not solved. Only the periodic seam has a
             ! physical value at both ends; never introduce an extra unknown.
-            work(:m,:n)=nf90_fill_double
+            work=nf90_fill_double
             do j=1,size(values,2)
                 i=merge(size(values,2)+1-j,j,latitude_reversed)
                 work(1+ox:ox+size(values,1),j+oy)=merge(values(:,i),nf90_fill_double,valid(:,i))
             end do
             if (periodic.and.on_xq) work(1,:n)=work(m,:n)
-            call check(nf90_put_var(nc,id,work(:m,:n),start=[1,1,record]))
+            call check(nf90_put_var(nc,id,work,start=[1,1,record]))
         end subroutine
     end subroutine write_fv_cgrid
 

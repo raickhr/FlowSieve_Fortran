@@ -46,8 +46,8 @@ check the generated 256 × 128 wind field. To run a larger case on all
 Next steps
 ----------
 
-* See :doc:`Running` for all 13 production configurations on four MPI ranks.
-  ERA5, ROMS and MOM6 need local NetCDF input files. The standalone
+* See :doc:`Running` for all 16 production configurations on four MPI ranks.
+  ERA5, GLORYS, ROMS and MOM6 need local NetCDF input files. The standalone
   reference is a separate test.
 * For your own grid, variables, land mask and solver settings, see
   :doc:`Configuration`.
@@ -61,6 +61,7 @@ Next steps
 
    Building-this-code
    Running
+   Examples
    Configuration
    About-this-code
    About-Coarse-Graining

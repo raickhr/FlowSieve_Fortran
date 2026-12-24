@@ -1,7 +1,7 @@
 # Run FlowSieve
 
 Start at the repository root after [building the executable](Building-this-code.md).
-The analytical case generates its own input. ERA5, ROMS and MOM6 need local
+The analytical case generates its own input. ERA5, GLORYS, ROMS and MOM6 need local
 NetCDF files. The launchers do not compile the solver.
 
 ## Prepare the runtime
@@ -47,31 +47,36 @@ to fit the allocation.
 
 ## Run all production cases with four MPI ranks
 
-Start in the repository root. Supply the three local inputs below; Git
+Start in the repository root. Supply the four local inputs below; Git
 does not include the NetCDF data. The launchers create all derived inputs.
 
 | Case | Required input | Modes in execution order |
 | --- | --- | --- |
 | Analytical production | Generated automatically | A → A, A → C, C → A, C → C |
 | ERA5 | `tests/ERA5_test/INPUT/ERA5_test.nc` | A → A, A → C, C → C |
+| GLORYS | `tests/GLORYS_test/INPUT/GLORYS_test.nc` | A → A, A → C, C → C |
 | ROMS | `tests/ROMS_test/INPUT/ROMS_test.nc` | A → A, A → C, C → C |
 | MOM6 | `tests/MOM6_test/INPUT/MOM6_ocean_out_test.nc` | C → C, C → A, A → A |
 
-This runs **13 configurations** sequentially with four ranks and one
+This runs **16 configurations** sequentially with four ranks and one
 thread per rank. The subshell stops on the first failed case. Do not use
 `make test` for this workflow: it includes the single-process standalone
-reference and omits the three external datasets.
+reference and omits the four external datasets.
 
 ```bash
 (
   set -e
   export MPI_NPROCS=4 OMP_NUM_THREADS=1
   export MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
-  for case_dir in tests/Analytical/Production tests/ERA5_test tests/ROMS_test tests/MOM6_test; do
+  for case_dir in tests/Analytical/Production tests/ERA5_test tests/ROMS_test tests/MOM6_test tests/GLORYS_test; do
     "$case_dir/run_scripts/run_test.sh" --all
   done
 )
 ```
+
+On Kumo, `tests/build_and_run_all_tests_kumo.sh` performs a clean Intel build
+and runs these cases with 18 ranks by default. Override the rank count with
+`MPI_NPROCS=4 tests/build_and_run_all_tests_kumo.sh`.
 
 Do not wrap the scripts in `mpirun`: the [shared launcher](#launcher-variables)
 starts MPI itself. Check for `ranks=4, threads=1` in the terminal.
@@ -79,7 +84,7 @@ Each mode reads its own `flowsieve.in` and replaces its prior results
 in `OUTPUT/`. Inspect `run.out` for PETSc iterations and `Ending program`,
 `diangnostic.txt` for the numerical checks, and `plots/` for the figures.
 The filename `diangnostic.txt` is the literal spelling used by the scripts.
-Each ROMS run solves two velocity pairs, so the complete suite runs **16
+Each ROMS run solves two velocity pairs, so the complete suite runs **19
 linear solves**. See [Interpret the diagnostics](#interpret-the-diagnostics).
 
 To rerun just one mode, replace `--all` with its flag. For example:
@@ -89,7 +94,7 @@ MPI_NPROCS=4 tests/ROMS_test/run_scripts/run_test.sh --a-to-c
 MPI_NPROCS=4 tests/ROMS_test/run_scripts/run_test.sh --c-to-c
 ```
 
-ERA5 and ROMS C → C require the corresponding A → C output. Rerun
+ERA5, GLORYS and ROMS C → C require the corresponding A → C output. Rerun
 A → C first after changing its input or interpolation settings.
 MOM6 C → C reads native faces and has no such dependency.
 
@@ -103,7 +108,7 @@ MPI_NPROCS=4 "$case_dir/run_scripts/run_test.sh" --all
 ```
 
 The Make target runs all four modes by default. The script without flags
-defaults to A → A, like ERA5 and ROMS. For compatibility, setting
+defaults to A → A, like ERA5, GLORYS and ROMS. For compatibility, setting
 `GRID_TYPE=A` or `GRID_TYPE=C` selects just the corresponding native run
 when no explicit flag is given. The generator writes each input under
 `INPUT/<mode>/analytical_test.nc`. Each mode has its own `flowsieve.in`,
@@ -171,7 +176,7 @@ TEST_DIR="$case_dir" MPI_NPROCS=4 "$era/run_scripts/run_test.sh"
 | --- | --- |
 | `make interpolation-test MKMF_TEMPLATE=config/mkmf/kumo-whoi-intel.mk` | Compiles and runs the interpolation checks without a NetCDF fixture or MPI launch. |
 | `make cgrid-test` | Generates a fixture and compiles a separate single-process PETSc CG/GAMG reference program. It uses `PETSC_COMM_SELF`, not the distributed solver. |
-| `make test` | Runs interpolation, standalone and analytical production tests. It does not build the production executable or run ERA5, ROMS or MOM6. |
+| `make test` | Runs interpolation, standalone and analytical production tests. It does not build the production executable or run ERA5, GLORYS, ROMS or MOM6. |
 
 The standalone launcher reads `tests/Analytical/Standalone/flowsieve.in` for
 fixture parameters and builds the separate Fortran program under `source_code/`.
@@ -181,16 +186,18 @@ Python interpreter and compiler/library stack in the launching shell. Set
 `mpifort` and Homebrew defaults. Running multiple copies of this test does
 not distribute its matrix.
 
-## ERA5 and ROMS: run and compare the three modes
+## ERA5, GLORYS and ROMS: run and compare the three modes
 
-The two datasets stay in separate case directories. After placing each
+The three datasets stay in separate case directories. After placing each
 NetCDF file in its own `INPUT/` (see below), use the same command-line
-options for either case:
+options for each case:
 
 ```bash
 era=tests/ERA5_test
+glorys=tests/GLORYS_test
 roms=tests/ROMS_test
 MPI_NPROCS=4 "$era/run_scripts/run_test.sh" --all
+MPI_NPROCS=4 "$glorys/run_scripts/run_test.sh" --all
 MPI_NPROCS=4 "$roms/run_scripts/run_test.sh" --all
 ```
 
@@ -219,9 +226,9 @@ ERA5_test/
       plots/
 ```
 
-Both A-input runs read the same original file. A → C adds
+The two A-input modes use the same centered velocities. A → C adds
 `_c` before `_time001.nc` and saves the interpolated `input_*` fields
-alongside the decomposition. Run it before `--c-to-c`: both supplied
+alongside the decomposition. Run it before `--c-to-c`: all three
 fixtures start on A grids, so the launcher extracts those first-record
 face fields, coordinates and mask into a C-grid input under `INPUT/CtoC/`.
 It does **not** use the sum of the decomposed components. This tests C-grid
@@ -234,7 +241,7 @@ masks coastal faces on disk. C → C fills the missing faces directly. The
 two components can therefore differ even when their sums agree on wet
 faces. Compare each reconstruction to its input, not to the other split.
 
-Both cases report the same area-weighted metrics in `OUTPUT/diangnostic.txt`.
+All three cases report the same area-weighted metrics in `OUTPUT/diangnostic.txt`.
 Compare the RMS velocity errors (m/s), divergence of the divergence-free
 component and curl of the curl-free component (s⁻¹). ERA5 has one wind pair.
 ROMS prefixes figure names with `barotropic` or `sigma`. Each pair gets a 2 × 3 velocity figure (input,
@@ -336,6 +343,23 @@ set -o pipefail
 TEST_DIR="$case_dir" MPI_NPROCS=4 "$era/run_scripts/run_test.sh" --a-to-c
 ```
 
+## GLORYS test: global surface currents
+
+Place the single-record file in `tests/GLORYS_test/INPUT/GLORYS_test.nc`.
+Run `MPI_NPROCS=18 tests/GLORYS_test/run_scripts/run_test.sh --all` after
+[preparing the runtime](#prepare-the-runtime).
+
+The launcher decodes packed `uo` and `vo` to m/s at the file's scalar depth
+(0.494 m). The 4,320 × 2,041 grid starts at 80°S. The global solver needs
+both poles, so preparation adds 120 southern rows at 1/12° spacing and
+writes a separate 4,320 × 2,161 file in `INPUT/AtoA/`. Both velocities
+are zero on land and in the added rows. This is a global zero extension,
+not a no-flow boundary condition along coastlines.
+
+Keep the prepared file for C → C diagnostics. Its `ocean_mask` selects
+centers with two valid velocity components. A face is included only when
+both neighboring centers are wet. See the [example maps](Examples.md).
+
 ## ROMS test: regional ocean currents
 
 Place the single-record file in `tests/ROMS_test/INPUT/ROMS_test.nc`.
@@ -416,7 +440,7 @@ driver **reads** matching decomposition files from `OutputPath`.
 
 ## Notebook reports and local files
 
-For ERA5 and ROMS, `--all` also runs the comparison notebook. MOM6 runs
+For ERA5, GLORYS and ROMS, `--all` also runs the comparison notebook. MOM6 runs
 its native notebook with `--c-to-c` or `--all`. The source `Diagnostic.ipynb`
 files stay in each case's `python_scripts_for_diagnostics_input_preparation_and_plotting/`
 folder. The launcher saves `Diagnostic.executed.ipynb` and `Diagnostic.txt`
@@ -484,22 +508,11 @@ red is positive and gray marks missing samples. Input and reconstructed
 velocities share a scale. Only colors saturate: RMS and maxima use the
 unclipped data.
 
-For ERA5 and ROMS, the same physical field uses the same limits in all three
-modes. The table lists positive endpoints; the negative endpoints are their
-opposites. The two ROMS layers have different current and derivative ranges.
-
-| Field | u / v (m/s) | Input divergence / curl (s⁻¹) |
-| --- | --- | --- |
-| ERA5 10 m wind | 15 / 15 | 7.5e−5 / 7.5e−5 |
-| ROMS depth average | 0.16 / 0.14 | 1e−6 / 8e−6 |
-| ROMS sigma layer | 0.90 / 0.65 | 9e−6 / 1.5e−5 |
-
-Reconstruction errors and derivative residuals use separate scales by
-output grid. A → C and C → C share these limits. To adjust them for another
-record, see `ERA5_LIMITS` and `ROMS_LIMITS` in `tests/common/python_scripts/diagnostic_plots.py`.
-The analytical production and standalone cases instead adapt to the chosen
-harmonic and resolution. They round up the 99.5th percentile of absolute
-input values and the 95th percentile of absolute errors and residuals.
+The shared plotter sets symmetric limits from the larger absolute value
+of the 2nd and 98th percentiles. Errors and derivative residuals have
+their own scales. PNG exports use 300 DPI up to one million grid points,
+450 DPI above one million and 600 DPI above four million. See the
+[ERA5 and GLORYS maps](Examples.md) for examples.
 
 - Compare numerical magnitudes using the labels, not just the colors. Small residuals confirm
   consistency of the matched operators, not uniqueness of the physical split.

@@ -30,10 +30,10 @@ case "${1:-$default}" in
     --c-to-a) modes=(CtoA) ;;
     --c-to-c) modes=(CtoC) ;;
     --all)
-        # AtoC must precede CtoC for ERA5 and ROMS.
+        # AtoC must precede CtoC for collocated inputs.
         case "$dataset" in
             analytical) modes=(AtoA AtoC CtoA CtoC) ;;
-            ERA5|ROMS) modes=(AtoA AtoC CtoC) ;;
+            ERA5|ROMS|GLORYS) modes=(AtoA AtoC CtoC) ;;
             MOM6) modes=(CtoC CtoA AtoA) ;;
             *) echo "Unknown dataset: $dataset" >&2; exit 2 ;;
         esac ;;
@@ -82,7 +82,7 @@ run_mode() (
         input=../INPUT/$mode/$stem.nc
         "${PYTHON:-python}" "$plotter" --production-input "$input" --grid-type "${mode:0:1}" \
             --nx "${NX:-256}" --ny "${NY:-128}" --m "${M:-3}" --n "${N:-5}"
-    elif [[ $dataset == MOM6 && $mode == AtoA ]]; then
+    elif [[ ( $dataset == MOM6 && $mode == AtoA ) || ( $dataset == GLORYS && $mode != CtoC ) ]]; then
         mkdir -p ../INPUT/AtoA
         "${PYTHON:-python}" "$scripts/prepare_a_input.py" "$input" "../INPUT/AtoA/$stem.nc"
         input=../INPUT/AtoA/$stem.nc

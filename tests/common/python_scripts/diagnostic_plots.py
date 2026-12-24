@@ -92,6 +92,9 @@ def _maps(path, heading, panels, columns, units):
     from matplotlib.ticker import ScalarFormatter
 
     rows = len(panels) // columns
+    # Scale the export with the largest grid, capped to bound raster memory.
+    grid_size = max(field.size for _, _, _, field, _ in panels)
+    dpi = 600 if grid_size > 4_000_000 else 450 if grid_size > 1_000_000 else 300
     width = 6.6 if columns > 1 else 11
     fig, axes = plt.subplots(rows, columns, figsize=(columns * width, rows * 4.1),
                              layout="constrained", squeeze=False)
@@ -108,7 +111,8 @@ def _maps(path, heading, panels, columns, units):
             dx, dy = x[1] - x[0], y[1] - y[0]
             extent = (x[0] - dx/2, x[-1] + dx/2, y[0] - dy/2, y[-1] + dy/2)
             image = ax.imshow(field, extent=extent, origin="lower", aspect="auto",
-                              interpolation="nearest", cmap=cmap, vmin=-limit, vmax=limit)
+                              interpolation="hanning", interpolation_stage="rgba",
+                              cmap=cmap, vmin=-limit, vmax=limit)
         else:
             image = ax.pcolormesh(x, y, field, shading="auto", cmap=cmap,
                                   vmin=-limit, vmax=limit)
@@ -118,7 +122,7 @@ def _maps(path, heading, panels, columns, units):
         fig.colorbar(image, ax=ax, label=units, format=fmt, extend="both",
                      ticks=np.linspace(-limit, limit, 5))
     path.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(path, dpi=150)
+    fig.savefig(path, dpi=dpi)
     plt.close(fig)
 
 

@@ -1,0 +1,94 @@
+! The launcher runs from this case directory. Keep groups in input order.
+&paths
+InputPath  = '../INPUT/CtoC'
+OutputPath = './OUTPUT'
+/
+
+&grid
+grid_type = 'C'
+domain_type      = 'global'
+coordinate_units = 'degrees'
+longitude_name   = 'longitude'
+latitude_name    = 'latitude'
+/
+
+! A pair of horizontal currents counts as one 2-D vector, not two scalars.
+&fieldCounts
+num_of_files_to_read           = 1
+num_of_scalar2D_fields_to_read = 0
+num_of_scalar3D_fields_to_read = 0
+num_of_vector2D_fields_to_read = 1
+num_of_vector3D_fields_to_read = 0
+/
+
+&coordinates
+timevar_name       = 'time'
+vertdim_name       = 'level'     ! Output placeholder; input is 2-D only.
+vertical_axis_type = 'none'
+/
+
+! Decomposition only: write one potential/velocity file per input record.
+&operations
+do_land_fill = .true.
+do_helmholtz = .true.
+do_filtering = .false.
+verbose      = .true.
+/
+
+&solver
+output_grid = 'C'
+solver_type    = 'mg'         ! CG with geometric multigrid V-cycles.
+ncoarse_levels = 4            ! Includes the original grid (factor 1).
+max_iterations = 20000        ! Outer CG iteration limit.
+abs_tol        = 1d-15
+rel_tol        = 1d-12        ! Normal-system tolerance, not the velocity error.
+div_tol        = 1d8          ! PETSc growth threshold, not physical divergence.
+regularization = 0d0
+/
+
+! Keep the filter count consistent with filterLenList even in this example.
+&runtime
+nfilter               = 1
+num_iti_laplace_smooth = 10
+/
+
+&fileList
+list_filenames = 'GLORYS_test.nc'
+/
+
+&scalar2DList
+/
+
+&scalar3DList
+/
+
+! X and Y entries at the same position form a pair. No vertical coordinate.
+&vector2DList
+list_vector2DX_fieldsNames = 'uo'
+list_vector2DY_fieldsNames = 'vo'
+vector2DX_xcoord_names = 'lon_u'
+vector2DX_ycoord_names = 'latitude'
+vector2DX_zcoord_names = ''
+vector2DY_xcoord_names = 'longitude'
+vector2DY_ycoord_names = 'lat_v'
+vector2DY_zcoord_names = ''
+/
+
+&vector3DList
+/
+
+&coarseFactorList
+list_coarse_factor_levels = 8, 4, 2, 1  ! Relative to the original grid; finish at 1.
+/
+
+&filterLenList
+list_filterLength = 1               ! km; no spatial filtering in this case.
+/
+
+! Zero-fill both horizontal velocity components.
+&fillList
+vector2DX_fill_method = 'constant'
+vector2DX_fill_value = 0.0
+vector2DY_fill_method = 'constant'
+vector2DY_fill_value = 0.0
+/

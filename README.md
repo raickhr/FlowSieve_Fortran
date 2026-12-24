@@ -37,9 +37,12 @@ make interpolation-test MKMF_TEMPLATE=config/mkmf/flowsieve-macos.mk
 MPIEXEC_PATH=/opt/homebrew/bin/mpirun MPI_NPROCS=4 make analytical-full-sphere-test
 ```
 
-The analytical test generates its own inputs. To run **all 13 production
+The analytical test generates its own inputs. To run **all 16 production
 configurations** without the standalone reference, see the
 [four-rank instructions](https://newcoarsegraining.readthedocs.io/en/latest/Running.html#run-all-production-cases-with-four-mpi-ranks).
-ERA5, ROMS and MOM6 require local NetCDF files. The run guide explains
+ERA5, GLORYS, ROMS and MOM6 require local NetCDF files. The run guide explains
 [where to find the reports](https://newcoarsegraining.readthedocs.io/en/latest/Running.html#notebook-reports-and-local-files)
 and [how to interpret the diagnostics](https://newcoarsegraining.readthedocs.io/en/latest/Running.html#interpret-the-diagnostics).
+
+[See ERA5 wind and GLORYS current maps](https://newcoarsegraining.readthedocs.io/en/latest/Examples.html)
+for examples of reconstruction errors and matched divergence and curl checks.

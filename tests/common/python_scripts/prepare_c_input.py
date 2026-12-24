@@ -16,7 +16,7 @@ def extract_faces(source, target):
             for name, field in src.variables.items():
                 if name not in src.dimensions and name != "wet_mask" and not name.startswith("input_"):
                     continue
-                # Retain coordinate names, precision, time metadata and ROMS land fill.
+                # Retain coordinate names, precision, time metadata and fill values.
                 key = name.removeprefix("input_")
                 out = dst.createVariable(key, field.dtype, field.dimensions,
                                          fill_value=getattr(field, "_FillValue", None))
